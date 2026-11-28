@@ -222,6 +222,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void setCameraUi(boolean active, String message) {
         cameraOn = active;
+        preview.setKeepScreenOn(active);
         cameraMessage.setText(message);
         cameraMessage.setVisibility(active ? View.GONE : View.VISIBLE);
         guide.setVisibility(active ? View.VISIBLE : View.GONE);
