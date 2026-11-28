@@ -1,0 +1,592 @@
+package fr.elotoha.coinche;
+
+import android.Manifest;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.activity.ComponentActivity;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.camera.view.PreviewView;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowCompat;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class MainActivity extends ComponentActivity {
+    private static final int PAPER = 0xfff4f2ea;
+    private static final int WHITE = 0xfffffdf7;
+    private static final int DARK = 0xff182e25;
+    private static final int MUTED = 0xff4d6258;
+    private static final int GREEN = 0xff246548;
+    private static final int PALE = 0xffe1e9de;
+    private static final int GOLD = 0xffe7c989;
+    private static final int RED = 0xff9d3140;
+    private static final String[] TABS = {"Table", "Cartes", "Donne"};
+
+    private final Game game = new Game();
+    private final Stabilizer stabilizer = new Stabilizer();
+    private SharedPreferences preferences;
+    private LinearLayout navigation;
+    private ScrollView scroll;
+    private LinearLayout body;
+    private LinearLayout tableCards;
+    private TextView status;
+    private TextView latest;
+    private TextView cameraMessage;
+    private Button cameraButton;
+    private CardCamera camera;
+    private View guide;
+    private PreviewView preview;
+    private boolean cameraOn;
+    private boolean gameWarning;
+    private int selectedTab;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        preferences = getSharedPreferences("donne", MODE_PRIVATE);
+        load();
+
+        LinearLayout root = column();
+        root.setBackgroundColor(PAPER);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return insets;
+        });
+        setContentView(root);
+        WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightNavigationBars(true);
+        ViewCompat.requestApplyInsets(root);
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(10), dp(20), dp(10));
+        header.addView(label("Coinche Coach", 25, DARK, true), new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(label("♣  ♦  ♥  ♠", 15, GREEN, true));
+        root.addView(header);
+
+        navigation = row();
+        navigation.setPadding(dp(16), 0, dp(16), dp(6));
+        root.addView(navigation);
+        scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
+        scroll.setFillViewport(true);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        show(0);
+    }
+
+    private final androidx.activity.result.ActivityResultLauncher<String> permission =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (selectedTab == 0) {
+                    if (granted) startCamera();
+                    else cameraMessage.setText("Autorisez la caméra dans les paramètres Android pour activer la lecture.");
+                }
+            });
+
+    private void show(int tab) {
+        if (camera != null) {
+            camera.close();
+            camera = null;
+        }
+        cameraOn = false;
+        stabilizer.suppress(lastCard());
+        selectedTab = tab;
+        navigation.removeAllViews();
+        for (int i = 0; i < TABS.length; i++) {
+            int index = i;
+            Button button = button(TABS[i], i == tab, () -> show(index));
+            button.setSelected(i == tab);
+            var params = new LinearLayout.LayoutParams(0, dp(46), 1);
+            params.setMargins(dp(4), 0, dp(4), 0);
+            navigation.addView(button, params);
+        }
+        scroll.removeAllViews();
+        body = column();
+        body.setPadding(dp(20), dp(10), dp(20), dp(28));
+        scroll.addView(body);
+        scroll.scrollTo(0, 0);
+        switch (selectedTab) {
+            case 0 -> buildTable();
+            case 1 -> buildCards();
+            case 2 -> buildSettings();
+            default -> throw new IllegalArgumentException();
+        }
+    }
+
+    private void buildTable() {
+        status = label("", 17, DARK, true);
+        add(body, status, 0);
+        add(body, label("Cadrez la valeur et le symbole de la nouvelle carte, à l’endroit.", 14, MUTED, false), 6);
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(background(DARK, 22));
+        frame.setClipToOutline(true);
+        preview = new PreviewView(this);
+        preview.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+        frame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        guide = new View(this) {
+            final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                RectF bounds = CardCamera.guide(getWidth(), getHeight());
+                paint.setColor(0x55000000);
+                canvas.drawRect(0, 0, getWidth(), bounds.top, paint);
+                canvas.drawRect(0, bounds.bottom, getWidth(), getHeight(), paint);
+                canvas.drawRect(0, bounds.top, bounds.left, bounds.bottom, paint);
+                canvas.drawRect(bounds.right, bounds.top, getWidth(), bounds.bottom, paint);
+                paint.setColor(GOLD);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(2));
+                canvas.drawRoundRect(bounds, dp(10), dp(10), paint);
+                paint.setColor(0x90e7c989);
+                canvas.drawLine(bounds.left + dp(9), bounds.centerY(), bounds.right - dp(9), bounds.centerY(), paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+        };
+        guide.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        guide.setVisibility(View.GONE);
+        frame.addView(guide, new FrameLayout.LayoutParams(-1, -1));
+
+        cameraMessage = label("Caméra en pause", 16, Color.WHITE, true);
+        cameraMessage.setGravity(Gravity.CENTER);
+        cameraMessage.setPadding(dp(24), dp(12), dp(24), dp(12));
+        frame.addView(cameraMessage, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        var viewport = new LinearLayout.LayoutParams(-1, dp(242));
+        viewport.topMargin = dp(13);
+        body.addView(frame, viewport);
+        latest = label("", 15, DARK, true);
+        add(body, latest, 9);
+        cameraButton = button("Activer la caméra", true, this::toggleCamera);
+        add(body, cameraButton, 10);
+
+        LinearLayout actions = row();
+        actions.addView(button("Saisir une carte", false, () -> chooseCards(false)), equalWidth(4));
+        actions.addView(button("Annuler la dernière", false, this::undoCard), equalWidth(4));
+        add(body, actions, 4);
+
+        tableCards = column();
+        add(body, tableCards, 13);
+        refreshTable();
+    }
+
+    private void toggleCamera() {
+        if (cameraOn) {
+            camera.stop();
+            setCameraUi(false, "Caméra en pause");
+        } else if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            permission.launch(Manifest.permission.CAMERA);
+        } else {
+            startCamera();
+        }
+    }
+
+    private void startCamera() {
+        if (game.plays.size() == 32) {
+            cameraMessage.setText("Donne terminée. Lancez une nouvelle donne pour reprendre.");
+            return;
+        }
+        try {
+            if (camera == null) camera = new CardCamera(this, preview, this::readCard,
+                    error -> setCameraUi(false, error));
+            stabilizer.suppress(lastCard());
+            setCameraUi(true, "");
+            camera.start();
+        } catch (IOException error) {
+            setCameraUi(false, "Lecture indisponible. La saisie manuelle reste accessible.");
+        }
+    }
+
+    private void setCameraUi(boolean active, String message) {
+        cameraOn = active;
+        cameraMessage.setText(message);
+        cameraMessage.setVisibility(active ? View.GONE : View.VISIBLE);
+        guide.setVisibility(active ? View.VISIBLE : View.GONE);
+        cameraButton.setText(active ? "Mettre en pause" : "Activer la caméra");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (cameraOn) {
+            camera.stop();
+            setCameraUi(false, "Caméra en pause");
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (camera != null) camera.close();
+        super.onDestroy();
+    }
+
+    private void readCard(int guess) {
+        if (!cameraOn) return;
+        int card = stabilizer.observe(guess);
+        if (card >= 0) recordCard(card);
+    }
+
+    private int lastCard() {
+        return game.plays.isEmpty() ? -1 : game.plays.get(game.plays.size() - 1);
+    }
+
+    private void recordCard(int card) {
+        int player = game.nextPlayer();
+        if (!game.add(card)) return;
+        gameWarning = game.initialHand != 0 && player >= 0
+                && ((game.initialHand & (1 << card)) != 0) != (player == 0);
+        stabilizer.suppress(card);
+        if (camera != null) camera.invalidateReadings();
+        save();
+        refreshTable();
+        status.announceForAccessibility(Game.cardDescription(card) + " enregistrée");
+        if (game.plays.size() == 32 && cameraOn) {
+            camera.stop();
+            setCameraUi(false, "Les 32 cartes sont enregistrées.");
+        }
+    }
+
+    private void undoCard() {
+        int undone = lastCard();
+        if (undone < 0) return;
+        game.undo();
+        gameWarning = false;
+        if (camera != null) camera.invalidateReadings();
+        stabilizer.suppress(undone);
+        save();
+        refreshTable();
+    }
+
+    private void refreshTable() {
+        int count = game.plays.size();
+        int next = game.nextPlayer();
+        status.setText(count == 32 ? "Donne terminée · 32 / 32"
+                : next < 0 ? count + " / 32 cartes · Contrat à préciser"
+                : (next == 0 ? "À vous de jouer" : "Joueur suivant · " + Game.SEATS[next])
+                        + "   ·   " + count + " / 32");
+        latest.setText(count == 0 ? "Attendez la confirmation avant de recouvrir la carte."
+                : "Enregistrée · " + Game.cardDescription(lastCard()));
+        tableCards.removeAllViews();
+        if (gameWarning) add(tableCards, label("La dernière carte ne correspond pas à la main saisie. Vérifiez la lecture et l’ordre de jeu.", 14, RED, false), 0);
+        Game.Advice advice = game.advice();
+        if (advice != null) {
+            LinearLayout panel = panel(tableCards, PALE);
+            TextView tip = label("À essayer  " + Game.cardName(advice.recommended), 19, DARK, true);
+            tip.setContentDescription("À essayer " + Game.cardDescription(advice.recommended));
+            add(panel, tip, 0);
+            add(panel, label(advice.recommendation, 14, MUTED, false), 5);
+            add(panel, label(advice.reason, 15, DARK, true), 8);
+            add(panel, label("Autorisées · " + cardList(advice.legal), 14, DARK, false), 5);
+            List<Integer> illegal = new ArrayList<>();
+            for (int card = 0; card < 32; card++) {
+                if ((game.remainingHand() & (1 << card)) != 0 && !advice.legal.contains(card)) illegal.add(card);
+            }
+            if (!illegal.isEmpty()) add(panel, label("Interdites · " + cardList(illegal), 14, RED, false), 3);
+        }
+        if (count > 0) addTricks(tableCards);
+    }
+
+    private void addTricks(LinearLayout target) {
+        int count = game.plays.size();
+        for (int start = (count - 1) / 4 * 4; start >= 0 && count > 0; start -= 4) {
+            LinearLayout panel = panel(target, WHITE);
+            add(panel, label("Pli " + (start / 4 + 1), 14, MUTED, true), 0);
+            LinearLayout cards = row();
+            for (int i = start; i < start + 4 && i < count; i++) {
+                int player = game.seatAt(i);
+                int card = game.plays.get(i);
+                var cell = column();
+                TextView cardView = label(Game.cardName(card), 21, ink(card), true);
+                cardView.setContentDescription(Game.cardDescription(card));
+                cell.addView(cardView);
+                cell.addView(label(player < 0 ? "—" : Game.SEATS[player], 12, MUTED, false));
+                cards.addView(cell, equalWidth(2));
+            }
+            add(panel, cards, 5);
+        }
+    }
+
+    private void buildCards() {
+        add(body, label("Cartes encore en jeu", 23, DARK, true), 0);
+        add(body, label("Toutes couleurs · " + (32 - game.plays.size()) + " sur 32", 15, MUTED, false), 6);
+        for (int suit = 0; suit < 4; suit++) {
+            LinearLayout group = panel(body, WHITE);
+            List<Integer> remaining = new ArrayList<>();
+            for (int card = suit * 8; card < (suit + 1) * 8; card++) {
+                if (!game.plays.contains(card)) remaining.add(card);
+            }
+            add(group, label(Game.SUITS[suit] + "  " + Game.SUIT_NAMES[suit] + "  ·  " + remaining.size(),
+                    16, Game.red(suit) ? RED : DARK, true), 0);
+            add(group, label(remaining.isEmpty() ? "Toutes jouées" : cardList(remaining), 16, DARK, false), 6);
+        }
+        LinearLayout hand = panel(body, PALE);
+        add(hand, label("Ma main", 18, DARK, true), 0);
+        List<Integer> cards = new ArrayList<>();
+        for (int card = 0; card < 32; card++) if ((game.remainingHand() & (1 << card)) != 0) cards.add(card);
+        add(hand, label(game.initialHand == 0 ? "Renseignez votre main avant le premier pli pour recevoir des conseils."
+                : cards.isEmpty() ? "Main terminée" : cardList(cards), 15, MUTED, false), 6);
+        if (game.plays.isEmpty()) {
+            add(hand, button(game.initialHand == 0 ? "Choisir mes 8 cartes" : "Modifier ma main", true,
+                    () -> chooseCards(true)), 8);
+        }
+    }
+
+    private void buildSettings() {
+        add(body, label("Réglages de la donne", 23, DARK, true), 0);
+        LinearLayout panel = panel(body, WHITE);
+        field(panel, "Premier joueur", Game.SEATS, game.starter, value -> game.starter = value);
+        field(panel, "Sens de jeu", new String[]{"Vers ma gauche", "Vers ma droite"}, game.direction == 1 ? 0 : 1,
+                value -> game.direction = value == 0 ? 1 : -1);
+        field(panel, "Contrat", Game.CONTRACTS, game.contract, value -> game.contract = value);
+        field(panel, "Joueur qui a pris", Game.SEATS, game.bidder, value -> game.bidder = value);
+        String[] bids = {"80", "90", "100", "110", "120", "130", "140", "150", "160", "Capot"};
+        field(panel, "Hauteur", bids, game.bid == 250 ? 9 : (game.bid - 80) / 10,
+                value -> game.bid = value == 9 ? 250 : 80 + 10 * value);
+        add(body, label("Le gagnant d’un pli ouvre le suivant. Choisissez le contrat pour que l’application calcule l’ordre au-delà du premier pli.", 14, MUTED, false), 10);
+        add(body, button("Nouvelle donne", false, this::confirmReset), 14);
+    }
+
+    private void field(LinearLayout panel, String title, String[] choices, int selected,
+                       java.util.function.IntConsumer change) {
+        add(panel, label(title, 13, MUTED, true), 8);
+        add(panel, button(choices[selected], false, () -> new android.app.AlertDialog.Builder(this)
+                .setTitle(title).setSingleChoiceItems(choices, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    change.accept(which);
+                    game.recalculateLeaders();
+                    gameWarning = false;
+                    save();
+                    body.removeAllViews();
+                    buildSettings();
+                }).setNegativeButton("Fermer", null).show()), 3);
+    }
+
+    private void confirmReset() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Commencer une nouvelle donne ?")
+                .setMessage("Les cartes jouées, la main et le contrat actuels seront effacés.")
+                .setNegativeButton("Revenir", null)
+                .setPositiveButton("Nouvelle donne", (dialog, which) -> {
+                    game.plays.clear();
+                    game.initialHand = 0;
+                    game.contract = Game.UNSET;
+                    game.bidder = 0;
+                    game.bid = 80;
+                    gameWarning = false;
+                    game.recalculateLeaders();
+                    save();
+                    show(2);
+                }).show();
+    }
+
+    private void chooseCards(boolean hand) {
+        boolean resume = cameraOn;
+        if (resume) {
+            camera.stop();
+            setCameraUi(false, "Caméra en pause");
+        }
+        ScrollView options = new ScrollView(this);
+        LinearLayout list = column();
+        list.setPadding(dp(16), dp(4), dp(16), dp(12));
+        options.addView(list);
+        var builder = new android.app.AlertDialog.Builder(this)
+                .setTitle(hand ? "Ma main" : "Quelle carte a été jouée ?")
+                .setNegativeButton("Fermer", null).setView(options);
+        if (hand) builder.setPositiveButton("Enregistrer", null);
+        var dialog = builder.create();
+        int[] selection = {game.initialHand};
+        TextView count = label("", 15, MUTED, true);
+        if (hand) {
+            count.setText(Integer.bitCount(selection[0]) + " / 8 cartes");
+            add(list, count, 6);
+        }
+        for (int suit = 0; suit < 4; suit++) {
+            add(list, label(Game.SUIT_NAMES[suit], 14, Game.red(suit) ? RED : DARK, true), 8);
+            for (int rowIndex = 0; rowIndex < 2; rowIndex++) {
+                LinearLayout cards = row();
+                for (int rank = 0; rank < 4; rank++) {
+                    int card = suit * 8 + rowIndex * 4 + rank;
+                    int bit = 1 << card;
+                    Button choice = button(Game.cardName(card), false, null);
+                    choice.setPadding(0, 0, 0, 0);
+                    choice.setContentDescription(Game.cardDescription(card));
+                    styleChoice(choice, card, hand && (selection[0] & bit) != 0);
+                    choice.setEnabled(hand || !game.plays.contains(card));
+                    if (!choice.isEnabled()) choice.setAlpha(.35f);
+                    choice.setOnClickListener(view -> {
+                        if (hand) {
+                            if ((selection[0] & bit) == 0 && Integer.bitCount(selection[0]) == 8) return;
+                            selection[0] ^= bit;
+                            styleChoice(choice, card, (selection[0] & bit) != 0);
+                            int size = Integer.bitCount(selection[0]);
+                            count.setText(size + " / 8 cartes");
+                            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setEnabled(size == 8);
+                        } else {
+                            recordCard(card);
+                            dialog.dismiss();
+                        }
+                    });
+                    cards.addView(choice, equalWidth(3));
+                }
+                add(list, cards, 3);
+            }
+        }
+        if (resume) dialog.setOnDismissListener(ignored -> startCamera());
+        dialog.show();
+        if (hand) {
+            Button confirm = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+            confirm.setEnabled(Integer.bitCount(selection[0]) == 8);
+            confirm.setOnClickListener(v -> {
+                game.initialHand = selection[0];
+                save();
+                dialog.dismiss();
+                show(1);
+            });
+        }
+    }
+
+    private void styleChoice(Button button, int card, boolean selected) {
+        button.setSelected(selected);
+        button.setBackground(ripple(selected ? GREEN : PALE));
+        button.setTextColor(selected ? Color.WHITE : ink(card));
+    }
+
+    private String cardList(List<Integer> cards) {
+        List<String> names = new ArrayList<>();
+        for (int card : cards) names.add(Game.cardName(card));
+        return String.join("  ", names);
+    }
+
+    private void save() {
+        try {
+            JSONObject state = new JSONObject();
+            state.put("plays", new JSONArray(game.plays));
+            state.put("starter", game.starter);
+            state.put("direction", game.direction);
+            state.put("contract", game.contract);
+            state.put("bidder", game.bidder);
+            state.put("bid", game.bid);
+            state.put("hand", game.initialHand);
+            preferences.edit().putString("state", state.toString()).apply();
+        } catch (JSONException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private void load() {
+        try {
+            JSONObject state = new JSONObject(preferences.getString("state", "{}"));
+            game.starter = state.optInt("starter", 0);
+            game.direction = state.optInt("direction", 1);
+            game.contract = state.optInt("contract", Game.UNSET);
+            game.bidder = state.optInt("bidder", 0);
+            game.bid = state.optInt("bid", 80);
+            game.initialHand = state.optInt("hand", 0);
+            JSONArray plays = state.optJSONArray("plays");
+            if (plays != null) {
+                for (int i = 0; i < plays.length(); i++) game.add(plays.optInt(i, -1));
+            }
+        } catch (JSONException error) {
+            preferences.edit().remove("state").apply();
+        }
+        game.recalculateLeaders();
+    }
+
+    private int ink(int card) {
+        return Game.red(Game.suit(card)) ? RED : DARK;
+    }
+
+    private LinearLayout panel(LinearLayout parent, int color) {
+        LinearLayout panel = column();
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        panel.setBackground(background(color, 16));
+        add(parent, panel, 8);
+        return panel;
+    }
+
+    private void add(LinearLayout parent, View view, int margin) {
+        var params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(margin);
+        parent.addView(view, params);
+    }
+
+    private TextView label(String text, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(color);
+        view.setTextSize(size);
+        if (bold) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return view;
+    }
+
+    private Button button(String text, boolean primary, Runnable action) {
+        Button view = new Button(this);
+        view.setText(text);
+        view.setTextSize(14);
+        view.setAllCaps(false);
+        view.setMinHeight(dp(46));
+        view.setMinimumHeight(dp(46));
+        view.setMinimumWidth(0);
+        view.setMinWidth(0);
+        view.setPadding(dp(7), dp(6), dp(7), dp(6));
+        view.setTextColor(primary ? Color.WHITE : DARK);
+        view.setBackground(ripple(primary ? GREEN : PALE));
+        view.setStateListAnimator(null);
+        if (action != null) view.setOnClickListener(ignored -> action.run());
+        return view;
+    }
+
+    private RippleDrawable ripple(int color) {
+        return new RippleDrawable(ColorStateList.valueOf(0x28000000), background(color, 13), null);
+    }
+
+    private GradientDrawable background(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+
+    private LinearLayout column() {
+        LinearLayout result = new LinearLayout(this);
+        result.setOrientation(LinearLayout.VERTICAL);
+        return result;
+    }
+
+    private LinearLayout row() {
+        return new LinearLayout(this);
+    }
+
+    private LinearLayout.LayoutParams equalWidth(int side) {
+        var result = new LinearLayout.LayoutParams(0, -2, 1);
+        result.setMargins(dp(side), 0, dp(side), 0);
+        return result;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
