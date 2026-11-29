@@ -83,17 +83,8 @@ final class Game {
     }
 
     int playedCards() {
-        return cardMaskFrom(0);
-    }
-
-    int cardsInCurrentTrick() {
-        int count = plays.size();
-        return cardMaskFrom(count - count % TRICK_SIZE);
-    }
-
-    private int cardMaskFrom(int start) {
         int mask = 0;
-        for (int i = start; i < plays.size(); i++) mask |= 1 << plays.get(i);
+        for (int card : plays) mask |= 1 << card;
         return mask;
     }
 

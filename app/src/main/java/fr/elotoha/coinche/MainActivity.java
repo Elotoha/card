@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -32,6 +33,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends ComponentActivity {
     private static final int PAPER = 0xfff4f2ea;
@@ -49,6 +52,7 @@ public final class MainActivity extends ComponentActivity {
 
     private final Game game = new Game();
     private final CardTracker tracker = new CardTracker();
+    private final ExecutorService photoWorker = Executors.newSingleThreadExecutor();
     private SharedPreferences preferences;
     private LinearLayout navigation;
     private ScrollView scroll;
@@ -116,6 +120,9 @@ public final class MainActivity extends ComponentActivity {
                     else cameraMessage.setText("Autorisez la caméra dans les paramètres Android pour activer la lecture.");
                 }
             });
+
+    private final androidx.activity.result.ActivityResultLauncher<String[]> photoPicker =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::inspectPhoto);
 
     private void show(int tab) {
         if (camera != null) {
@@ -193,6 +200,7 @@ public final class MainActivity extends ComponentActivity {
         actions.addView(button("Saisir une carte", false, () -> chooseCards(false)), equalWidth(4));
         actions.addView(button("Annuler la dernière", false, this::undoCard), equalWidth(4));
         add(body, actions, 4);
+        add(body, button("Tester une photo", false, () -> photoPicker.launch(new String[]{"image/*"})), 6);
 
         tableCards = column();
         add(body, tableCards, 13);
@@ -248,14 +256,58 @@ public final class MainActivity extends ComponentActivity {
 
     @Override
     protected void onDestroy() {
+        photoWorker.shutdownNow();
         if (camera != null) camera.close();
         super.onDestroy();
+    }
+
+    private void inspectPhoto(Uri uri) {
+        if (uri == null) return;
+        if (cameraOn) {
+            camera.stop();
+            setCameraUi(false, "Caméra en pause");
+        }
+
+        ScrollView content = new ScrollView(this);
+        LinearLayout details = column();
+        details.setPadding(dp(16), dp(8), dp(16), dp(12));
+        content.addView(details);
+        TextView result = label("Analyse de la photo…", 15, DARK, true);
+        add(details, result, 0);
+        CardOverlay photo = new CardOverlay(this);
+        photo.setVisibility(View.GONE);
+        details.addView(photo, new LinearLayout.LayoutParams(-1, dp(360)));
+        var dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Tester une photo")
+                .setView(content)
+                .setPositiveButton("Fermer", null)
+                .show();
+        photoWorker.execute(() -> {
+            try {
+                var vision = new CardVision(new CardReader(getAssets().open("glyphs.bin")));
+                var inspection = PhotoInspection.inspect(getContentResolver(), uri, vision);
+                runOnUiThread(() -> {
+                    if (!dialog.isShowing() || isDestroyed()) return;
+                    List<Integer> cards = new ArrayList<>();
+                    for (int remaining = inspection.cards(); remaining != 0; remaining &= remaining - 1) {
+                        cards.add(Integer.numberOfTrailingZeros(remaining));
+                    }
+                    result.setText(cards.isEmpty() ? "Aucune carte identifiée" : cardList(cards));
+                    photo.showPhoto(inspection);
+                    photo.setVisibility(View.VISIBLE);
+                });
+            } catch (IOException | RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (dialog.isShowing() && !isDestroyed()) result.setText("Impossible de lire cette photo.");
+                });
+            }
+        });
     }
 
     private void readFrame(CardCamera.Frame frame) {
         if (!cameraOn) return;
         int played = game.playedCards();
-        CardTracker.Update update = tracker.update(frame.corners(), frame.aspect(), played, game.cardsInCurrentTrick());
+        CardTracker.Update update = tracker.update(frame.corners(), frame.aspect(), played);
         if (update.automatic() >= 0) {
             recordCard(update.automatic());
             played |= 1 << update.automatic();
@@ -282,8 +334,11 @@ public final class MainActivity extends ComponentActivity {
             choice.setContentDescription(Game.cardDescription(card));
             choice.setTextColor(ink(card));
             choices.addView(choice, equalWidth(3));
+            if (choices.getChildCount() == Game.TRICK_SIZE || (remaining & (remaining - 1)) == 0) {
+                add(panel, choices, 5);
+                choices = row();
+            }
         }
-        add(panel, choices, 5);
         add(panel, button("Ignorer la sélection", false, () -> {
             tracker.dismissPending();
             renderPending(tracker.pending());

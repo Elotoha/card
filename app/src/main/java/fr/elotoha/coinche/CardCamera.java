@@ -26,11 +26,11 @@ import java.util.function.Consumer;
 
 final class CardCamera {
     private static final long FRAME_INTERVAL_NS = 100_000_000L;
-    private static final int MAX_SIDE = 900;
+    private static final int MAX_SIDE = 1080;
 
     private final MainActivity activity;
     private final PreviewView view;
-    private final CardLocator locator;
+    private final CardVision locator;
     private final Consumer<Frame> onReading;
     private final Consumer<String> onError;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -48,7 +48,7 @@ final class CardCamera {
         this.view = view;
         this.onReading = onReading;
         this.onError = onError;
-        locator = new CardLocator(new CardReader(activity.getAssets().open("glyphs.bin")));
+        locator = new CardVision(new CardReader(activity.getAssets().open("glyphs.bin")));
     }
 
     void start() {

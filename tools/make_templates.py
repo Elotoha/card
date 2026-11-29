@@ -134,6 +134,10 @@ def main():
             draw.rounded_rectangle((stroke + 9, 0, image.width - 1, 99),
                                    radius=17, outline=255, width=stroke)
             templates.add(bytes([3]) + mask(image))
+    # These printed shapes are valid lookalikes, but never complete coinche ranks.
+    for label, glyph in enumerate("0123456", start=12):
+        for font in RANK_FONTS:
+            templates.add(bytes([label]) + mask(render(font, glyph)))
     destination = Path(__file__).resolve().parents[1] / "app/src/main/assets/glyphs.bin"
     destination.write_bytes(b"".join(sorted(templates)))
 

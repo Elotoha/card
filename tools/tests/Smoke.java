@@ -28,7 +28,7 @@ public final class Smoke {
     }
 
     private static void vision(String asset, Path scenes) throws Exception {
-        var locator = new CardLocator(new CardReader(new FileInputStream(asset)));
+        var locator = new CardVision(new CardReader(new FileInputStream(asset)));
         int checked = 0;
         long elapsed = 0;
         try (var paths = Files.list(scenes)) {
@@ -68,10 +68,12 @@ public final class Smoke {
                             "the spade is genuinely occluded");
                 }
                 if (name.equals("empty")) expect(corners.isEmpty(), "no marks on the empty table");
+                if (name.equals("outline-only")) expect(!corners.isEmpty(),
+                        "a card outline is detected even without a readable index");
                 checked++;
             }
         }
-        expect(checked == 39, "all vision fixtures ran");
+        expect(checked == 51, "all vision fixtures ran");
         System.out.printf("%d scenes verified for identity, location and orientation (%.1f ms/frame on this JVM).%n",
                 checked, elapsed / 1_000_000.0 / checked);
     }
@@ -82,34 +84,34 @@ public final class Smoke {
 
     private static void tracking() {
         var tracker = new CardTracker();
-        var update = tracker.update(List.of(corner(11, .3f)), .8f, 0, 0);
+        var update = tracker.update(List.of(corner(11, .3f)), .8f, 0);
         expect(update.automatic() == -1 && update.overlay().isEmpty(), "one frame is insufficient");
-        update = tracker.update(List.of(corner(11, .33f)), .8f, 0, 0);
+        update = tracker.update(List.of(corner(11, .33f)), .8f, 0);
         expect(update.overlay().size() == 1 && update.overlay().get(0).x() > .31f, "anchor follows moving card");
-        expect(tracker.update(List.of(), .8f, 0, 0).overlay().size() == 1, "brief occlusion keeps the track");
-        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0, 0).overlay().size() == 1, "reacquire without flicker");
-        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0, 0).automatic() == -1, "stable before recording");
-        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0, 0).automatic() == 11, "single new card is recorded");
+        expect(tracker.update(List.of(), .8f, 0).overlay().size() == 1, "brief occlusion keeps the track");
+        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0).overlay().size() == 1, "reacquire without flicker");
+        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0).automatic() == -1, "stable before recording");
+        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0).automatic() == 11, "single new card is recorded");
 
         tracker.reset();
         int pileMask = hand(11, 26, 14);
         var pile = List.of(corner(11, .2f), corner(26, .34f), corner(14, .60f), corner(14, .74f));
         for (int i = 0; i < 5; i++) {
-            update = tracker.update(pile, .8f, 0, 0);
+            update = tracker.update(pile, .8f, 0);
             expect(update.automatic() == -1, "no invented order for an existing pile");
         }
         expect(tracker.pending() == pileMask, "same-frame readings remain choices grouped by card");
         expect(update.overlay().size() == 3, "duplicate corners share a marker");
         tracker.recorded(26);
-        update = tracker.update(List.of(corner(14, .59f)), .8f, hand(26), hand(26));
+        update = tracker.update(List.of(corner(14, .59f)), .8f, hand(26));
         expect(tracker.pending() == hand(11, 14) && update.automatic() == -1, "batch survives partial occlusion");
         tracker.dismissPending();
         for (int i = 0; i < 5; i++) {
-            expect(tracker.update(pile, .8f, hand(26), hand(26)).automatic() == -1 && tracker.pending() == 0,
+            expect(tracker.update(pile, .8f, hand(26)).automatic() == -1 && tracker.pending() == 0,
                     "dismissed readings stay suppressed while visible");
         }
-        for (int i = 0; i < 3; i++) tracker.update(List.of(), .8f, hand(26), hand(26));
-        for (int i = 0; i < 3; i++) update = tracker.update(List.of(corner(14, .6f)), .8f, hand(26), hand(26));
+        for (int i = 0; i < 3; i++) tracker.update(List.of(), .8f, hand(26));
+        for (int i = 0; i < 3; i++) update = tracker.update(List.of(corner(14, .6f)), .8f, hand(26));
         expect(update.automatic() == 14, "a card can be read again after being removed from the view");
     }
 
@@ -125,7 +127,7 @@ public final class Smoke {
         int[] expected = {-1, -1, 11, 26, 14, 15};
         int[] nextSeats = {1, 1, 2, 3, 0, 0};
         for (int i = 0; i < frames.size(); i++) {
-            var update = tracker.update(frames.get(i), .8f, game.playedCards(), game.cardsInCurrentTrick());
+            var update = tracker.update(frames.get(i), .8f, game.playedCards());
             int card = update.automatic();
             expect(card == expected[i], "first appearance governs the order at frame " + i);
             if (card >= 0) {
@@ -136,57 +138,50 @@ public final class Smoke {
             expect(tracker.pending() == 0, "no manual ordering when appearances are separated");
         }
         expect(game.plays.equals(List.of(11, 26, 14, 15)), "10♦, 9♠, R♦, A♦ in play order");
-        expect(game.cardsInCurrentTrick() == 0, "winning this trick starts a fresh trick");
-        expect(tracker.update(frames.get(5), .8f, game.playedCards(), 0).overlay().isEmpty(),
-                "previous-trick cards left on the table do not fill new slots");
+        expect(tracker.update(frames.get(5), .8f, game.playedCards()).automatic() == -1,
+                "previous-trick cards stay visible without being re-registered");
+        expect(game.add(17) && game.seatAt(4) == 0, "the winner opens the next four-card trick");
 
         tracker.reset();
-        tracker.update(List.of(ten), .8f, 0, 0);
-        tracker.update(List.of(nine), .8f, 0, 0);
-        tracker.update(List.of(nine), .8f, 0, 0);
+        tracker.update(List.of(ten), .8f, 0);
+        tracker.update(List.of(nine), .8f, 0);
+        tracker.update(List.of(nine), .8f, 0);
         for (int i = 0; i < 2; i++) {
-            expect(tracker.update(List.of(nine, ten), .8f, 0, 0).automatic() == -1,
+            expect(tracker.update(List.of(nine, ten), .8f, 0).automatic() == -1,
                     "a newer stable card waits for the briefly hidden earlier card");
         }
-        expect(tracker.update(List.of(nine, ten), .8f, 0, 0).automatic() == 11, "earlier card survives occlusion");
+        expect(tracker.update(List.of(nine, ten), .8f, 0).automatic() == 11, "earlier card survives occlusion");
         tracker.recorded(11);
-        expect(tracker.update(List.of(), .8f, hand(11), hand(11)).automatic() == 26,
+        expect(tracker.update(List.of(), .8f, hand(11)).automatic() == 26,
                 "confirmed later card survives once its predecessor is recorded");
 
         tracker.reset();
-        tracker.update(List.of(ten), .8f, 0, 0);
+        tracker.update(List.of(ten), .8f, 0);
         CardTracker.Update update = null;
-        for (int i = 0; i < 3; i++) update = tracker.update(List.of(nine), .8f, 0, 0);
+        for (int i = 0; i < 3; i++) update = tracker.update(List.of(nine), .8f, 0);
         expect(update.automatic() == 26, "a short-lived uncertain reading does not block play");
     }
 
-    private static void trickCapacity() {
+    private static void crowdedTable() {
         var tracker = new CardTracker();
         var crowded = List.of(corner(11, .1f), corner(26, .2f), corner(14, .3f), corner(15, .4f),
                 corner(31, .5f), corner(-1, .6f), corner(19, .7f));
         CardTracker.Update update = null;
-        for (int i = 0; i < 3; i++) update = tracker.update(crowded, .8f, 0, 0);
-        expect(tracker.pending() == hand(11, 26, 14, 15) && update.overlay().size() == Game.TRICK_SIZE,
-                "the trick admits only four candidates and markers");
-        tracker.reset();
-        int finished = hand(11, 26, 14, 15);
-        int current = hand(4, 6, 19);
-        for (int i = 0; i < 3; i++) update = tracker.update(crowded, .8f, finished | current, current);
-        expect(update.automatic() == 31 && tracker.pending() == 0,
-                "only one free slot remains when three cards of the current trick are already registered");
-
-        tracker.reset();
-        var unknowns = List.of(corner(-1, .1f), corner(-1, .3f), corner(-1, .5f), corner(-1, .7f), corner(-1, .9f));
-        tracker.update(unknowns, .8f, 0, 0);
-        expect(tracker.update(unknowns, .8f, 0, 0).overlay().size() == Game.TRICK_SIZE,
-                "unidentified corner markers also respect the limit");
+        for (int i = 0; i < 3; i++) update = tracker.update(crowded, .8f, 0);
+        expect(tracker.pending() == hand(11, 26, 14, 15, 31, 19) && update.overlay().size() == 7,
+                "the detector reports the full table while the game groups plays by four");
+        tracker.dismissPending();
+        tracker.update(List.of(), .8f, 0);
+        for (int i = 0; i < 3; i++) tracker.update(List.of(), .8f, 0);
+        for (int i = 0; i < 3; i++) update = tracker.update(List.of(corner(30, .5f)), .8f, 0);
+        expect(update.automatic() == 30, "a single king remains detectable after a crowded table");
     }
 
     public static void main(String[] args) throws Exception {
         vision(args[0], Path.of(args[1]));
         tracking();
         chronologicalPlays();
-        trickCapacity();
+        crowdedTable();
 
         Game game = setup(1, 3, 0, 7, 5, 3, 17);
         expect(game.nextPlayer() == 0, "winner of previous trick leads");

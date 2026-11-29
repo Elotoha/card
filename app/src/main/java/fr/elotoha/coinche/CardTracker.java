@@ -3,19 +3,20 @@ package fr.elotoha.coinche;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Tracks one trick and preserves the first observed order of confirmed cards. */
+/** Tracks visible cards and preserves the first observed order of confirmed cards. */
 final class CardTracker {
     private static final int STABLE_FRAMES = 3;
     private static final int MAX_MISSED = 2;
+    private static final int MAX_UNIDENTIFIED = 12;
 
-    private final ArrayList<Track> tracks = new ArrayList<>(Game.TRICK_SIZE);
-    private final ArrayList<Reading> readings = new ArrayList<>(Game.TRICK_SIZE);
+    private final ArrayList<Track> tracks = new ArrayList<>();
+    private final ArrayList<Reading> readings = new ArrayList<>();
     private final int[] absent = new int[32];
     private long frame;
     private int suppressed;
     private int pending;
 
-    Update update(List<CardLocator.Corner> observations, float aspect, int played, int currentTrick) {
+    Update update(List<CardLocator.Corner> observations, float aspect, int played) {
         frame++;
         int visible = 0;
         for (CardLocator.Corner corner : observations) {
@@ -28,10 +29,6 @@ final class CardTracker {
                 || (!reading.confirmed() && (eligible & (1 << reading.card)) == 0
                 && frame - reading.lastSeen > MAX_MISSED));
 
-        int slots = Game.TRICK_SIZE - Integer.bitCount(currentTrick);
-        while (readings.size() > slots) {
-            pending &= ~(1 << readings.remove(readings.size() - 1).card);
-        }
         int observed = 0;
         for (Reading reading : readings) {
             int bit = 1 << reading.card;
@@ -39,20 +36,12 @@ final class CardTracker {
             observed |= bit;
         }
 
-        // The locator presents its best evidence first. This is used only to bound
-        // simultaneous candidates, never to determine which card was played first.
-        for (CardLocator.Corner corner : observations) {
-            if (readings.size() == slots) break;
-            int card = corner.card();
-            if (card < 0) continue;
-            int bit = 1 << card;
-            if ((eligible & bit) == 0 || (observed & bit) != 0) continue;
-            readings.add(new Reading(card, frame));
-            observed |= bit;
+        for (int remaining = eligible & ~observed; remaining != 0; remaining &= remaining - 1) {
+            readings.add(new Reading(Integer.numberOfTrailingZeros(remaining), frame));
         }
 
         int automatic = nextAutomatic();
-        return new Update(updatePositions(observations, aspect, observed | currentTrick), automatic);
+        return new Update(updatePositions(observations, aspect, visible), automatic);
     }
 
     private int nextAutomatic() {
@@ -112,7 +101,10 @@ final class CardTracker {
 
     private List<CardLocator.Corner> updatePositions(List<CardLocator.Corner> observations,
                                                       float aspect, int allowed) {
-        var next = new ArrayList<Track>(Game.TRICK_SIZE);
+        var next = new ArrayList<Track>();
+        for (Track track : tracks) {
+            if (track.corner.card() >= 0) allowed |= 1 << track.corner.card();
+        }
         for (int remaining = allowed; remaining != 0; remaining &= remaining - 1) {
             int card = Integer.numberOfTrailingZeros(remaining);
             Track previous = null;
@@ -141,7 +133,7 @@ final class CardTracker {
             }
         }
 
-        int unknownLimit = next.size() + Game.TRICK_SIZE - Integer.bitCount(allowed);
+        int unknownLimit = next.size() + MAX_UNIDENTIFIED;
         for (CardLocator.Corner observation : observations) {
             if (next.size() == unknownLimit) break;
             if (observation.card() >= 0) continue;

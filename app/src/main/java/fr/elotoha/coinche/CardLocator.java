@@ -8,7 +8,7 @@ import java.util.List;
 /** Finds oriented indices even when the rest of a card is behind other cards. */
 final class CardLocator {
     private static final int MIN_INK = 9;
-    private static final int MAX_COMPONENTS = 180;
+    private static final int MAX_COMPONENTS = 260;
     private static final int[] EDGES = {-1, 1};
     private static final int[] ANGLE_OFFSETS = {0, -8, 8, -16, 16};
     private static final float[] SIN = new float[ANGLE_OFFSETS.length];
@@ -32,12 +32,14 @@ final class CardLocator {
     private int[] points = new int[0];
     private int width;
     private int height;
+    private boolean aligned;
 
     CardLocator(CardReader reader) {
         this.reader = reader;
     }
 
-    List<Corner> locate(int[] pixels, int width, int height) {
+    List<Corner> locate(int[] pixels, int width, int height, boolean aligned) {
+        this.aligned = aligned;
         this.width = width;
         this.height = height;
         int size = width * height;
@@ -73,12 +75,21 @@ final class CardLocator {
             ink[i] = red ? (byte) 2 : value < 132 ? (byte) 1 : 0;
         }
 
+        if (aligned) {
+            // On a rectified face only the outside columns can contain printed indices.
+            int edge = Math.round(width * .215f);
+            int depth = Math.round(height * .24f);
+            for (int y = 0; y < height; y++) {
+                if (y >= depth && y < height - depth) Arrays.fill(ink, y * width, (y + 1) * width, (byte) 0);
+                else Arrays.fill(ink, y * width + edge, (y + 1) * width - edge, (byte) 0);
+            }
+        }
         var components = components(size);
         var candidates = new ArrayList<Candidate>();
         for (Component suit : components) {
-            if (suit.span() < 6 || suit.count() < 20 || !hasLightMargin(suit)) continue;
+            if (suit.span() < 6 || suit.count() < 20 || (!aligned && !hasLightMargin(suit))) continue;
             for (Component rank : components) {
-                if (rank == suit || rank.color != suit.color) continue;
+                if (rank == suit || rank.color != suit.color || (aligned && !sameIndex(rank, suit))) continue;
                 float x = rank.centerX - suit.centerX;
                 float y = rank.centerY - suit.centerY;
                 float d2 = x * x + y * y;
@@ -93,7 +104,8 @@ final class CardLocator {
                     if (other.id <= rank.id || other.id == suit.id || other.color != rank.color
                             || other.span() < rank.span() * .64f || other.span() > rank.span() * 1.56f
                             || other.count() > suit.count() * 1.4f
-                            || distanceSquared(rank, other) > square(rank.span() * 1.02f)
+                            || (aligned && !sameIndex(other, suit))
+                            || distanceSquared(rank, other) > square(rank.span() * 1.16f)
                             || distanceSquared(suit, other) > square(suit.span() * 3.15f)) continue;
                     Candidate ten = evaluate(rank, other, suit);
                     if (ten != null) candidates.add(ten);
@@ -186,6 +198,12 @@ final class CardLocator {
         return bright >= 11;
     }
 
+    private boolean sameIndex(Component rank, Component suit) {
+        boolean upper = suit.centerY < height / 2f;
+        return (rank.centerX < width / 2f) == (suit.centerX < width / 2f)
+                && (upper ? rank.centerY < suit.centerY : rank.centerY > suit.centerY);
+    }
+
     private Candidate evaluate(Component rank, Component other, Component suit) {
         float rankX = other == null ? rank.centerX : (rank.centerX + other.centerX) / 2f;
         float rankY = other == null ? rank.centerY : (rank.centerY + other.centerY) / 2f;
@@ -193,13 +211,18 @@ final class CardLocator {
         float dy = suit.centerY - rankY;
         float distance = (float) Math.hypot(dx, dy);
         if (distance < 8) return null;
-        dx /= distance;
-        dy /= distance;
+        if (aligned) {
+            dx = 0;
+            dy = Math.signum(dy);
+        } else {
+            dx /= distance;
+            dy /= distance;
+        }
         if (other != null && Math.abs(dx * (other.centerX - rank.centerX) + dy * (other.centerY - rank.centerY))
                 > rank.span() * .52f) return null;
 
         Candidate best = null;
-        for (int angle = 0; angle < ANGLE_OFFSETS.length; angle++) {
+        for (int angle = 0; angle < (aligned ? 3 : ANGLE_OFFSETS.length); angle++) {
             float downX = dx * COS[angle] - dy * SIN[angle];
             float downY = dx * SIN[angle] + dy * COS[angle];
             Bounds rankBox = project(rank, downX, downY);
@@ -213,8 +236,8 @@ final class CardLocator {
             float symbolHeight = suitBox.height();
             float gap = suitBox.top - rankBox.bottom;
             if (rankBox.height() < symbolHeight * .89f || rankBox.height() > symbolHeight * 2.9f
-                    || gap < -symbolHeight * .03f || gap > symbolHeight * 1.03f
-                    || Math.abs(rankBox.centerX() - suitBox.centerX()) > symbolHeight * .40f
+                    || gap < -symbolHeight * .08f || gap > symbolHeight * 1.10f
+                    || Math.abs(rankBox.centerX() - suitBox.centerX()) > symbolHeight * (aligned ? .58f : .40f)
                     || suitBox.aspect() < .54f || suitBox.aspect() > 1.52f
                     || rankBox.aspect() < .22f || rankBox.aspect() > 1.95f) continue;
 
@@ -223,12 +246,13 @@ final class CardLocator {
             if (rankInk > .65f * rankBox.height() * rankBox.width()) continue;
             boolean red = suit.color == 2;
             CardReader.Match suitMatch = match(suitBox, downX, downY, suit.id, 0, true, red);
-            boolean suitRecognized = suitMatch.distance() <= .23f && suitMatch.margin() >= .023f;
-            Border border = findBorder(rankBox, symbolHeight, downX, downY);
+            boolean suitRecognized = suitMatch.distance() <= (aligned ? .265f : .23f)
+                    && suitMatch.margin() >= (aligned ? .013f : .023f);
+            Border border = aligned ? Border.NONE : findBorder(rankBox, symbolHeight, downX, downY);
             boolean shapeLocated = border.endSupport >= 6 && border.sideSupport >= 6;
             if (!suitRecognized && (!shapeLocated || other != null)) continue;
             CardReader.Match rankMatch = match(rankBox, downX, downY, rank.id, secondId, false, red);
-            if (other != null && rankMatch.label() != 3) continue;
+            if (rankMatch.label() >= 8 || (other != null && rankMatch.label() != 3)) continue;
             float score = rankMatch.distance() + suitMatch.distance();
             float centerX = (rankBox.centerX() + suitBox.centerX()) / 2;
             float centerY = (rankBox.top + suitBox.bottom) / 2;
@@ -239,10 +263,11 @@ final class CardLocator {
             boolean reliableShape = score < .32f && fill < .57f && rankMatch.distance() < .205f;
             // A fragment of a ten can look like a narrow jack.
             float maxRankDistance = composedTen ? .31f
-                    : rankMatch.label() == 4 && rankBox.aspect() < .76f ? .22f : .26f;
-            boolean recognized = suitRecognized && (reliableShape || border.endSupport >= 4)
+                    : rankMatch.label() == 4 && rankBox.aspect() < .76f ? .22f : (aligned ? .29f : .26f);
+            boolean recognized = suitRecognized && (aligned || reliableShape || border.endSupport >= 4)
                     && rankMatch.distance() <= maxRankDistance
-                    && rankMatch.margin() >= .024f && score < (composedTen ? .47f : .43f);
+                    && rankMatch.margin() >= (aligned ? .015f : .024f)
+                    && score < (aligned || composedTen ? .49f : .43f);
             if (!recognized && (other != null || !shapeLocated)) continue;
             float px = centerX * downY + centerY * downX;
             float py = -centerX * downX + centerY * downY;
@@ -370,7 +395,9 @@ final class CardLocator {
     record Corner(int card, float x, float y, float downX, float downY, float span, float score,
                   float edgeX, float edgeY, int outside) {}
 
-    private record Border(float x, float y, int outside, int endSupport, int sideSupport) {}
+    private record Border(float x, float y, int outside, int endSupport, int sideSupport) {
+        static final Border NONE = new Border(0, 0, 0, 0, 0);
+    }
 
     private record Candidate(Corner corner, int rank, int secondRank, int suit, float score) {}
 

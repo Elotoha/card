@@ -40,7 +40,19 @@ def card_face(card, style):
         glyph = RANKS[rank]
         if style == 0 and 4 <= rank <= 6:
             glyph = ("V", "D", "R")[rank - 4]
-        put(patch, glyph, FACES[style], rank_size, 24, 10, color)
+        if style >= 2 and rank in (3, 4):
+            # This four-index deck uses a narrow 1 and enclosed 0, and a hooked J.
+            index = ImageDraw.Draw(patch)
+            if rank == 3:
+                if style == 2:
+                    index.line((16, 10, 16, 34), fill=color, width=3)
+                index.rounded_rectangle((22, 10, 34, 34), radius=6, outline=color, width=3)
+            else:
+                index.line((29, 10, 29, 26), fill=color, width=3)
+                index.line((24, 10, 31, 10), fill=color, width=2)
+                index.arc((17, 19, 30, 34), 0, 184, fill=color, width=3)
+        else:
+            put(patch, glyph, FACES[style % len(FACES)], rank_size, 24, 10, color)
         put(patch, SUITS[suit], SYMBOLS, 25, 24, 38, color)
         face.alpha_composite(patch.crop((2, 0, 46, 61)), (x - 22, 0))
         face.alpha_composite(patch.crop((2, 0, 46, 61)).rotate(180), (x - 22, CARD_HEIGHT - 61))
@@ -141,3 +153,43 @@ expected = [
 save("fan", scene, expected)
 save("fan-dim", scene, expected, exposure=.8)
 save("empty", background(), [])
+
+# Approximate the spacing, contrast, perspective and exposed indices of the reported deck.
+WIDTH, HEIGHT = 1140, 840
+scene = background()
+expected = [
+    place(scene, 23, 119, 425, 8, .83, 2, .025),
+    place(scene, 19, 306, 237, 11, .82, 2, -.03),
+    place(scene, 30, 505, 245, 2, .79, 2, .06),
+    place(scene, 22, 699, 228, -3, .78, 2, .015),
+    place(scene, 20, 891, 244, -7, .80, 2, .07),
+    place(scene, 2, 1036, 182, -11, .66, 2, .04),
+    place(scene, 10, 298, 593, -8, .89, 2, -.06),
+    place(scene, 28, 519, 582, 1, .89, 2, .045),
+    place(scene, 27, 739, 585, 8, .88, 2, -.05),
+    place(scene, 4, 959, 591, 6, .88, 2, -.02),
+]
+save("many-cards", scene, expected)
+
+scene = background()
+king = place(scene, 30, 548, 471, 28, 1.38, 2, .04)
+save("king-on-glass", scene, [king], exposure=.90)
+
+for rank in (3, 4):
+    for suit in range(4):
+        scene = background()
+        card = suit * 8 + rank
+        expected = place(scene, card, 507, 414, 27 + suit * 79, .69 + suit * .03, 2, -.06)
+        save(f"narrow-index-{card}", scene, [expected], exposure=.83)
+
+
+scene = background()
+place(scene, 27, 547, 427, -19, .92, 3, -.07)
+save("clipped-ten", scene, [])
+
+blank = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT))
+ImageDraw.Draw(blank).rounded_rectangle((0, 0, CARD_WIDTH - 1, CARD_HEIGHT - 1),
+                                      radius=10, fill="#dadbe3")
+scene = background()
+scene.alpha_composite(blank.rotate(31, expand=True), (371, 241))
+save("outline-only", scene, [])
