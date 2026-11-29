@@ -38,4 +38,14 @@ python tools/prepare_yolo.py /tmp/coinche-model
 ./gradlew :app:assembleDebug -PpersonalModelDir=/tmp/coinche-model
 ```
 
-L’option `--calibration` accepte des dossiers d’images représentatives et produit un ONNX quantifié INT8. Le modèle provient de [Playing-Cards-Object-Detection](https://github.com/TeogopK/Playing-Cards-Object-Detection/tree/6da007263c51cf5a44a3c06ea840030ff72ce678). Le checkpoint déclare la licence AGPL-3.0. Les fichiers du modèle sont préparés en dehors du dépôt de l’application.
+L’option `--calibration` accepte des dossiers d’images représentatives et produit un ONNX quantifié INT8. Le script prépare les fichiers du modèle en dehors du dépôt de l’application.
+
+## Crédits
+
+Les sources sont également accessibles dans **Crédits**, en haut de l’application.
+
+- **Modèle de cartes YOLOv8m à 52 classes** entraîné par Teodor Kostadinov (TeogopK). Le checkpoint `yolov8m_synthetic.pt` déclare la licence AGPL-3.0. L’APK personnel utilise une conversion ONNX quantifiée en INT8 et inclut la licence et la provenance. [Projet et modèle d’origine](https://github.com/TeogopK/Playing-Cards-Object-Detection/tree/6da007263c51cf5a44a3c06ea840030ff72ce678) · [Licence AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html)
+- **Données de cartes** mises à disposition sous CC0 1.0 selon le dépôt du modèle. Le checkpoint à 52 classes a été entraîné sur les images synthétiques publiées par andy8744. [Jeu de données d’origine](https://www.kaggle.com/datasets/andy8744/playing-cards-object-detection-dataset) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+- **YOLOv8** développé par Ultralytics. [Documentation](https://docs.ultralytics.com/models/yolov8/)
+- **ONNX Runtime** de Microsoft, utilisé pour l’inférence locale sous licence MIT. [Projet et licence](https://github.com/microsoft/onnxruntime/blob/v1.22.0/LICENSE)
+- **CameraX** de Google et des contributeurs AndroidX, utilisé pour la capture caméra sous licence Apache 2.0. [Documentation CameraX](https://developer.android.com/media/camera/camerax) · [Licence Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)

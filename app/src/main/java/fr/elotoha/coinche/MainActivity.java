@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.method.LinkMovementMethod;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -97,7 +98,7 @@ public final class MainActivity extends ComponentActivity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(20), dp(10), dp(20), dp(10));
         header.addView(label("Coinche Coach", 25, DARK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(label("♣  ♦  ♥  ♠", 15, GREEN, true));
+        header.addView(button(getString(R.string.credits_title), false, this::showCredits));
         root.addView(header);
 
         navigation = row();
@@ -109,6 +110,18 @@ public final class MainActivity extends ComponentActivity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         int initialTab = game.plays.isEmpty() ? HAND_TAB : CAMERA_TAB;
         show(savedInstanceState == null ? initialTab : savedInstanceState.getInt("tab", initialTab));
+    }
+
+    private void showCredits() {
+        var dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.credits_title)
+                .setMessage(R.string.credits_content)
+                .setPositiveButton(R.string.credits_close, null)
+                .show();
+        TextView message = dialog.findViewById(android.R.id.message);
+        if (message != null) {
+            message.setMovementMethod(LinkMovementMethod.getInstance());
+        }
     }
 
     @Override

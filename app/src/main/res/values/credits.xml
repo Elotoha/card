@@ -1,0 +1,45 @@
+<resources>
+    <string name="credits_title">Crédits</string>
+    <string name="credits_close">Fermer</string>
+    <string name="credits_content"><b>Modèle de cartes YOLOv8m</b>
+
+        Teodor Kostadinov (TeogopK) a entraîné le modèle à 52 classes utilisé dans l’APK personnel.
+        Le checkpoint déclare la licence AGPL-3.0.
+
+        <a href="https://github.com/TeogopK/Playing-Cards-Object-Detection/tree/6da007263c51cf5a44a3c06ea840030ff72ce678">Projet et modèle d’origine</a> ·
+        <a href="https://www.gnu.org/licenses/agpl-3.0.html">Licence AGPL-3.0</a>
+
+
+        <b>Données de cartes</b>
+
+        Images synthétiques publiées par andy8744. Le dépôt du modèle indique une licence CC0 1.0.
+
+        <a href="https://www.kaggle.com/datasets/andy8744/playing-cards-object-detection-dataset">Jeu de données d’origine</a> ·
+        <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>
+
+
+        <b>YOLOv8</b>
+
+        Modèle de détection développé par Ultralytics.
+
+        <a href="https://docs.ultralytics.com/models/yolov8/">Documentation YOLOv8</a>
+
+
+        <b>ONNX Runtime</b>
+
+        Moteur utilisé sur le téléphone, développé par Microsoft et ses contributeurs.
+
+        <a href="https://github.com/microsoft/onnxruntime/blob/v1.22.0/LICENSE">Licence MIT</a>
+
+
+        <b>CameraX</b>
+
+        Capture caméra avec la bibliothèque de Google et des contributeurs AndroidX.
+
+        <a href="https://developer.android.com/media/camera/camerax">Documentation CameraX</a> ·
+        <a href="https://www.apache.org/licenses/LICENSE-2.0">Licence Apache 2.0</a>
+
+
+        <a href="https://github.com/Elotoha/card">Code de Coinche Coach</a>
+    </string>
+</resources>
