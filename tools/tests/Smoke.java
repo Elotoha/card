@@ -1,7 +1,8 @@
 package fr.elotoha.coinche;
 
-import java.io.File;
 import java.io.FileInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import javax.imageio.ImageIO;
 
@@ -26,35 +27,96 @@ public final class Smoke {
         return mask;
     }
 
-    public static void main(String[] args) throws Exception {
-        CardReader reader = new CardReader(new FileInputStream(args[0]));
-        int frames = 0;
-        int missed = 0;
-        int wrong = 0;
-        File[] files = new File(args[1]).listFiles();
-        if (files == null) throw new AssertionError("Missing fixtures");
-        for (File file : files) {
-            var image = ImageIO.read(file);
-            int intended = Integer.parseInt(file.getName().substring(0, file.getName().lastIndexOf('-')));
-            int actual = reader.read(image.getRGB(0, 0, CardReader.WIDTH, CardReader.HEIGHT, null, 0, CardReader.WIDTH));
-            if (intended != actual) {
-                System.err.println(file.getName() + " expected " + intended + ", got " + actual);
-                if (actual == -1) missed++;
-                else wrong++;
+    private static void vision(String asset, Path scenes) throws Exception {
+        var locator = new CardLocator(new CardReader(new FileInputStream(asset)));
+        int checked = 0;
+        long elapsed = 0;
+        try (var paths = Files.list(scenes)) {
+            for (Path jpeg : paths.filter(path -> path.toString().endsWith(".jpg")).sorted().toList()) {
+                String name = jpeg.getFileName().toString().replace(".jpg", "");
+                var image = ImageIO.read(jpeg.toFile());
+                int width = image.getWidth();
+                int height = image.getHeight();
+                int[] pixels = image.getRGB(0, 0, width, height, null, 0, width);
+                long start = System.nanoTime();
+                var corners = locator.locate(pixels, width, height);
+                elapsed += System.nanoTime() - start;
+                int expected = 0;
+                for (String line : Files.readAllLines(scenes.resolve(name + ".txt"))) {
+                    String[] values = line.split(" ");
+                    int card = Integer.parseInt(values[0]);
+                    expected |= 1 << card;
+                    boolean located = false;
+                    for (var corner : corners) {
+                        if (corner.card() != card) continue;
+                        for (int i = 1; i < values.length; i += 3) {
+                            float x = Float.parseFloat(values[i]);
+                            float y = Float.parseFloat(values[i + 1]);
+                            double angle = Math.toRadians(Float.parseFloat(values[i + 2]));
+                            double alignment = corner.downX() * Math.sin(angle) + corner.downY() * Math.cos(angle);
+                            if (Math.hypot(corner.x() * width - x, corner.y() * height - y) < 17
+                                    && alignment > Math.cos(Math.toRadians(21))) located = true;
+                        }
+                    }
+                    expect(located, name + ": missing oriented corner of " + Game.cardName(card));
+                }
+                int actual = 0;
+                for (var corner : corners) if (corner.card() >= 0) actual |= 1 << corner.card();
+                expect(actual == expected, name + ": unexpected card mask " + Integer.toHexString(actual));
+                if (name.startsWith("pile")) {
+                    expect(corners.stream().filter(corner -> corner.card() == 26).count() < 4,
+                            "the spade is genuinely occluded");
+                }
+                if (name.equals("empty")) expect(corners.isEmpty(), "no marks on the empty table");
+                checked++;
             }
-            frames++;
         }
-        expect(frames == 66 && missed <= 5 && wrong == 0, "OCR regression: " + missed + " missed, " + wrong + " wrong");
+        expect(checked == 37, "all vision fixtures ran");
+        System.out.printf("%d scenes verified for identity, location and orientation (%.1f ms/frame on this JVM).%n",
+                checked, elapsed / 1_000_000.0 / checked);
+    }
 
-        Stabilizer tracker = new Stabilizer();
-        expect(tracker.observe(12) == -1 && tracker.observe(13) == -1, "unstable reads ignored");
-        expect(tracker.observe(13) == -1 && tracker.observe(13) == 13, "third stable read confirms");
-        expect(tracker.observe(13) == -1, "unchanged card suppressed");
-        expect(tracker.observe(11) == -1 && tracker.observe(11) == -1
-                && tracker.observe(11) == -1 && tracker.observe(11) == 11, "next card replaces covered card");
-        tracker.suppress(11);
-        expect(tracker.observe(11) == -1 && tracker.observe(11) == -1
-                && tracker.observe(11) == -1, "undo suppresses the visible card");
+    private static CardLocator.Corner corner(int card, float x) {
+        return new CardLocator.Corner(card, x, .3f, 0, 1, .08f, .10f, 0, 0, 0);
+    }
+
+    private static void tracking() {
+        var tracker = new CardTracker();
+        var update = tracker.update(List.of(corner(11, .3f)), .8f, 0);
+        expect(update.automatic() == -1 && update.overlay().isEmpty(), "one frame is insufficient");
+        update = tracker.update(List.of(corner(11, .33f)), .8f, 0);
+        expect(update.overlay().size() == 1 && update.overlay().get(0).x() > .31f, "anchor follows moving card");
+        expect(tracker.update(List.of(), .8f, 0).overlay().size() == 1, "brief occlusion keeps the track");
+        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0).overlay().size() == 1, "reacquire without flicker");
+        for (int i = 0; i < 3; i++) {
+            expect(tracker.update(List.of(corner(11, .35f)), .8f, 0).automatic() == -1, "stable before recording");
+        }
+        expect(tracker.update(List.of(corner(11, .35f)), .8f, 0).automatic() == 11, "single new card is recorded");
+
+        tracker.reset();
+        int pileMask = hand(11, 26, 14);
+        var pile = List.of(corner(11, .2f), corner(26, .34f), corner(14, .60f), corner(14, .74f));
+        for (int i = 0; i < 6; i++) {
+            update = tracker.update(pile, .8f, 0);
+            expect(update.automatic() == -1, "no invented order for an existing pile");
+        }
+        expect(tracker.pending() == pileMask, "duplicate corners of one card merge into one choice");
+        tracker.recorded(26);
+        update = tracker.update(List.of(corner(14, .59f)), .8f, hand(26));
+        expect(update.pending() == hand(11, 14) && update.automatic() == -1, "batch survives partial occlusion");
+        tracker.dismissPending();
+        for (int i = 0; i < 6; i++) {
+            expect(tracker.update(pile, .8f, hand(26)).automatic() == -1 && tracker.pending() == 0,
+                    "dismissed readings stay suppressed while visible");
+        }
+        for (int i = 0; i < 3; i++) tracker.update(List.of(), .8f, hand(26));
+        for (int i = 0; i < 5; i++) update = tracker.update(List.of(corner(14, .6f)), .8f, hand(26));
+        expect(update.automatic() == 14, "a card can be read again after being removed from the view");
+    }
+
+    public static void main(String[] args) throws Exception {
+        vision(args[0], Path.of(args[1]));
+        tracking();
 
         Game game = setup(1, 3, 0, 7, 5, 3, 17);
         expect(game.nextPlayer() == 0, "winner of previous trick leads");
@@ -88,7 +150,6 @@ public final class Smoke {
         game = setup(1, 3, hand(8, 11, 13, 16, 19, 21, 24, 30), 4, 7, 20);
         expect(game.advice().legal.equals(List.of(16, 19, 21)), "must undertrump if necessary");
 
-        System.out.println((frames - missed) + "/" + frames + " frames correct, " + missed
-                + " unread, zero incorrect. Tracking and game rules verified.");
+        System.out.println("Temporal tracking, ordering and game rules verified.");
     }
 }

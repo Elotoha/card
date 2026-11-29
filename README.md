@@ -6,11 +6,11 @@ Prototype Android d’aide à la coinche. Il suit une donne et explique les règ
 
 1. Dans **Donne**, indiquez le premier joueur, le sens de jeu, le contrat, le preneur et la hauteur de l’enchère. Avec un contrat renseigné, le gagnant de chaque pli ouvre le suivant.
 2. Dans **Cartes**, saisissez vos huit cartes avant de commencer pour recevoir des conseils à votre tour. Vous pouvez aussi utiliser l’application sans renseigner la main pour suivre les cartes tombées.
-3. Dans **Table**, activez la caméra arrière et placez le téléphone face à la zone de pose. Présentez le coin de chaque nouvelle carte dans le repère, avec la valeur au-dessus du symbole. Attendez la confirmation avant de poser la suivante. L’historique conserve les cartes déjà lues quand elles sont recouvertes.
-4. Pour corriger une lecture, utilisez **Annuler la dernière**, puis cadrez de nouveau la carte ou utilisez **Saisir une carte**. Après une annulation, retirez brièvement la carte du repère avant de la présenter à nouveau.
+3. Dans **Table**, activez la caméra arrière et cadrez la zone de pose. Les repères suivent les coins visibles, quelle que soit l’orientation des cartes. Un repère vert indique une carte déjà enregistrée. Laissez un coin lisible par carte et attendez l’enregistrement de la nouvelle carte avant de la recouvrir.
+4. Si plusieurs cartes sont détectées ensemble, sélectionnez-les dans l’ordre de pose. Pour corriger une lecture, utilisez **Annuler la dernière**, puis retirez brièvement la carte du champ avant de la présenter de nouveau. **Saisir une carte** permet aussi de corriger un pli.
 5. **Cartes** indique les cartes non jouées dans les quatre couleurs, y compris celles que vous avez encore en main.
 
-La V1 analyse l’index visible d’une carte à la fois, avec plusieurs images concordantes. Elle accepte les index courants à deux symboles et les figures françaises (V, D, R) ou internationales (J, Q, K). Une carte recouverte avant la lecture, un index de travers ou un paquet dont les indices sont très stylisés peuvent nécessiter la saisie manuelle. Le joueur est attribué selon l’ordre de jeu, qui suppose que toutes les cartes ont été enregistrées dans le bon ordre.
+Le suivi estime la position et l’orientation à partir des indices imprimés et des bords visibles. Si les deux bords du coin sont repérés, l’application dessine un repère en angle. Un repère gris signale un coin dont la carte reste incertaine. Les figures françaises (V, D, R) et internationales (J, Q, K) sont prises en charge. Une carte dont tous les coins sont cachés doit avoir été lue avant d’être recouverte ou être saisie manuellement. L’attribution au joueur dépend de l’ordre d’enregistrement.
 
 Le conseil classe les cartes de la main selon les obligations de fournir, monter, couper et surcouper, y compris à tout atout et à sans atout. La recommandation applique une stratégie simple sur le pli en cours. Cette version prévoit la saisie manuelle de la main et conserve la donne en cours localement. Les images de la caméra sont analysées sur le téléphone.
 
@@ -24,4 +24,4 @@ Android 8.0 ou supérieur. Pour compiler, utilisez un JDK 17 ou 21 et le SDK And
 
 APK de test dans `app/build/outputs/apk/debug/app-debug.apk`.
 
-`tools/smoke-test.sh` utilise un JDK, Python avec Pillow et les polices listées dans `tools/tests/make_frames.py`. Il vérifie le lecteur sur des images de coins générées, la stabilisation des lectures et les règles de jeu.
+`tools/smoke-test.sh` utilise un JDK, Python avec Pillow et les polices listées dans `tools/tests/make_frames.py`. Il vérifie l’identité, la position et l’orientation sur des scènes générées, dont une pile de trois cartes et un éventail de quatre couleurs, puis teste le suivi temporel, la validation de l’ordre et les règles de jeu.

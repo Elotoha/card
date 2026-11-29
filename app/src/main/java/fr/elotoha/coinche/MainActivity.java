@@ -4,10 +4,7 @@ import android.Manifest;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -34,6 +31,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Collections;
 
 public final class MainActivity extends ComponentActivity {
     private static final int PAPER = 0xfff4f2ea;
@@ -42,12 +40,11 @@ public final class MainActivity extends ComponentActivity {
     private static final int MUTED = 0xff4d6258;
     private static final int GREEN = 0xff246548;
     private static final int PALE = 0xffe1e9de;
-    private static final int GOLD = 0xffe7c989;
     private static final int RED = 0xff9d3140;
     private static final String[] TABS = {"Table", "Cartes", "Donne"};
 
     private final Game game = new Game();
-    private final Stabilizer stabilizer = new Stabilizer();
+    private final CardTracker tracker = new CardTracker();
     private SharedPreferences preferences;
     private LinearLayout navigation;
     private ScrollView scroll;
@@ -58,7 +55,9 @@ public final class MainActivity extends ComponentActivity {
     private TextView cameraMessage;
     private Button cameraButton;
     private CardCamera camera;
-    private View guide;
+    private CardOverlay overlay;
+    private LinearLayout detectedCards;
+    private int renderedPending;
     private PreviewView preview;
     private boolean cameraOn;
     private boolean gameWarning;
@@ -112,7 +111,7 @@ public final class MainActivity extends ComponentActivity {
             camera = null;
         }
         cameraOn = false;
-        stabilizer.suppress(lastCard());
+        tracker.resetPositions();
         selectedTab = tab;
         navigation.removeAllViews();
         for (int i = 0; i < TABS.length; i++) {
@@ -139,7 +138,7 @@ public final class MainActivity extends ComponentActivity {
     private void buildTable() {
         status = label("", 17, DARK, true);
         add(body, status, 0);
-        add(body, label("Cadrez la valeur et le symbole de la nouvelle carte, à l’endroit.", 14, MUTED, false), 6);
+        add(body, label("Cadrez les cartes sur la table. Laissez au moins un coin visible par carte.", 14, MUTED, false), 6);
 
         FrameLayout frame = new FrameLayout(this);
         frame.setBackground(background(DARK, 22));
@@ -147,39 +146,22 @@ public final class MainActivity extends ComponentActivity {
         preview = new PreviewView(this);
         preview.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         frame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
-        guide = new View(this) {
-            final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            @Override
-            protected void onDraw(Canvas canvas) {
-                super.onDraw(canvas);
-                RectF bounds = CardCamera.guide(getWidth(), getHeight());
-                paint.setColor(0x55000000);
-                canvas.drawRect(0, 0, getWidth(), bounds.top, paint);
-                canvas.drawRect(0, bounds.bottom, getWidth(), getHeight(), paint);
-                canvas.drawRect(0, bounds.top, bounds.left, bounds.bottom, paint);
-                canvas.drawRect(bounds.right, bounds.top, getWidth(), bounds.bottom, paint);
-                paint.setColor(GOLD);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(2));
-                canvas.drawRoundRect(bounds, dp(10), dp(10), paint);
-                paint.setColor(0x90e7c989);
-                canvas.drawLine(bounds.left + dp(9), bounds.centerY(), bounds.right - dp(9), bounds.centerY(), paint);
-                paint.setStyle(Paint.Style.FILL);
-            }
-        };
-        guide.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        guide.setVisibility(View.GONE);
-        frame.addView(guide, new FrameLayout.LayoutParams(-1, -1));
+        overlay = new CardOverlay(this);
+        overlay.setVisibility(View.GONE);
+        frame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
 
         cameraMessage = label("Caméra en pause", 16, Color.WHITE, true);
         cameraMessage.setGravity(Gravity.CENTER);
         cameraMessage.setPadding(dp(24), dp(12), dp(24), dp(12));
         frame.addView(cameraMessage, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        var viewport = new LinearLayout.LayoutParams(-1, dp(242));
+        var viewport = new LinearLayout.LayoutParams(-1, dp(278));
         viewport.topMargin = dp(13);
         body.addView(frame, viewport);
         latest = label("", 15, DARK, true);
         add(body, latest, 9);
+        detectedCards = column();
+        renderedPending = -1;
+        add(body, detectedCards, 6);
         cameraButton = button("Activer la caméra", true, this::toggleCamera);
         add(body, cameraButton, 10);
 
@@ -191,6 +173,7 @@ public final class MainActivity extends ComponentActivity {
         tableCards = column();
         add(body, tableCards, 13);
         refreshTable();
+        renderPending(tracker.pending());
     }
 
     private void toggleCamera() {
@@ -210,9 +193,9 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         try {
-            if (camera == null) camera = new CardCamera(this, preview, this::readCard,
+            if (camera == null) camera = new CardCamera(this, preview, this::readFrame,
                     error -> setCameraUi(false, error));
-            stabilizer.suppress(lastCard());
+            tracker.resetPositions();
             setCameraUi(true, "");
             camera.start();
         } catch (IOException error) {
@@ -225,7 +208,8 @@ public final class MainActivity extends ComponentActivity {
         preview.setKeepScreenOn(active);
         cameraMessage.setText(message);
         cameraMessage.setVisibility(active ? View.GONE : View.VISIBLE);
-        guide.setVisibility(active ? View.VISIBLE : View.GONE);
+        overlay.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (!active) overlay.show(Collections.emptyList(), 0);
         cameraButton.setText(active ? "Mettre en pause" : "Activer la caméra");
     }
 
@@ -244,10 +228,47 @@ public final class MainActivity extends ComponentActivity {
         super.onDestroy();
     }
 
-    private void readCard(int guess) {
+    private void readFrame(CardCamera.Frame frame) {
         if (!cameraOn) return;
-        int card = stabilizer.observe(guess);
-        if (card >= 0) recordCard(card);
+        int played = 0;
+        for (int card : game.plays) played |= 1 << card;
+        CardTracker.Update update = tracker.update(frame.corners(), frame.aspect(), played);
+        if (update.automatic() >= 0) {
+            recordCard(update.automatic());
+            played |= 1 << update.automatic();
+        }
+        if (cameraOn) overlay.show(update.overlay(), played);
+        renderPending(tracker.pending());
+    }
+
+    private void renderPending(int cards) {
+        if (renderedPending == cards) return;
+        renderedPending = cards;
+        detectedCards.removeAllViews();
+        detectedCards.setVisibility(cards == 0 ? View.GONE : View.VISIBLE);
+        if (cards == 0) return;
+        LinearLayout panel = panel(detectedCards, PALE);
+        add(panel, label("Choisissez la prochaine carte jouée", 16, DARK, true), 0);
+        add(panel, label("Plusieurs cartes ont été vues ensemble. Touchez-les dans l’ordre de pose.",
+                14, MUTED, false), 5);
+        LinearLayout choices = row();
+        int count = 0;
+        for (int remaining = cards; remaining != 0; remaining &= remaining - 1) {
+            int card = Integer.numberOfTrailingZeros(remaining);
+            Button choice = button(Game.cardName(card), false, () -> recordCard(card));
+            choice.setBackground(ripple(WHITE));
+            choice.setContentDescription(Game.cardDescription(card));
+            choice.setTextColor(ink(card));
+            choices.addView(choice, equalWidth(3));
+            if (++count % 4 == 0 || (remaining & (remaining - 1)) == 0) {
+                add(panel, choices, 5);
+                choices = row();
+            }
+        }
+        add(panel, button("Ignorer la sélection", false, () -> {
+            tracker.dismissPending();
+            renderPending(tracker.pending());
+        }), 5);
     }
 
     private int lastCard() {
@@ -259,10 +280,11 @@ public final class MainActivity extends ComponentActivity {
         if (!game.add(card)) return;
         gameWarning = game.initialHand != 0 && player >= 0
                 && ((game.initialHand & (1 << card)) != 0) != (player == 0);
-        stabilizer.suppress(card);
+        tracker.recorded(card);
         if (camera != null) camera.invalidateReadings();
         save();
         refreshTable();
+        renderPending(tracker.pending());
         status.announceForAccessibility(Game.cardDescription(card) + " enregistrée");
         if (game.plays.size() == 32 && cameraOn) {
             camera.stop();
@@ -276,7 +298,7 @@ public final class MainActivity extends ComponentActivity {
         game.undo();
         gameWarning = false;
         if (camera != null) camera.invalidateReadings();
-        stabilizer.suppress(undone);
+        tracker.suppress(undone);
         save();
         refreshTable();
     }
@@ -288,7 +310,7 @@ public final class MainActivity extends ComponentActivity {
                 : next < 0 ? count + " / 32 cartes · Contrat à préciser"
                 : (next == 0 ? "À vous de jouer" : "Joueur suivant · " + Game.SEATS[next])
                         + "   ·   " + count + " / 32");
-        latest.setText(count == 0 ? "Attendez la confirmation avant de recouvrir la carte."
+        latest.setText(count == 0 ? "Les repères apparaissent sur les coins détectés."
                 : "Enregistrée · " + Game.cardDescription(lastCard()));
         tableCards.removeAllViews();
         if (gameWarning) add(tableCards, label("La dernière carte ne correspond pas à la main saisie. Vérifiez la lecture et l’ordre de jeu.", 14, RED, false), 0);
@@ -392,6 +414,7 @@ public final class MainActivity extends ComponentActivity {
                 .setNegativeButton("Revenir", null)
                 .setPositiveButton("Nouvelle donne", (dialog, which) -> {
                     game.plays.clear();
+                    tracker.reset();
                     game.initialHand = 0;
                     game.contract = Game.UNSET;
                     game.bidder = 0;

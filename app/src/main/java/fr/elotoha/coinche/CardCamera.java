@@ -3,7 +3,6 @@ package fr.elotoha.coinche;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
-import android.graphics.RectF;
 import android.util.Size;
 
 import androidx.camera.core.CameraSelector;
@@ -20,21 +19,22 @@ import androidx.core.content.ContextCompat;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 
 final class CardCamera {
-    private static final long FRAME_INTERVAL_NS = 115_000_000L;
+    private static final long FRAME_INTERVAL_NS = 100_000_000L;
+    private static final int MAX_SIDE = 900;
 
     private final MainActivity activity;
     private final PreviewView view;
-    private final CardReader reader;
-    private final IntConsumer onReading;
+    private final CardLocator locator;
+    private final Consumer<Frame> onReading;
     private final Consumer<String> onError;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final int[] pixels = new int[CardReader.WIDTH * CardReader.HEIGHT];
+    private int[] pixels = new int[0];
     private ProcessCameraProvider provider;
     private Preview preview;
     private ImageAnalysis analysis;
@@ -42,19 +42,13 @@ final class CardCamera {
     private volatile int readingEpoch;
     private long lastFrame;
 
-    CardCamera(MainActivity activity, PreviewView view, IntConsumer onReading,
+    CardCamera(MainActivity activity, PreviewView view, Consumer<Frame> onReading,
                Consumer<String> onError) throws IOException {
         this.activity = activity;
         this.view = view;
         this.onReading = onReading;
         this.onError = onError;
-        reader = new CardReader(activity.getAssets().open("glyphs.bin"));
-    }
-
-    static RectF guide(int width, int height) {
-        float h = Math.min(height * .48f, width * .53f * CardReader.HEIGHT / CardReader.WIDTH);
-        float w = h * CardReader.WIDTH / CardReader.HEIGHT;
-        return new RectF((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2);
+        locator = new CardLocator(new CardReader(activity.getAssets().open("glyphs.bin")));
     }
 
     void start() {
@@ -68,12 +62,6 @@ final class CardCamera {
                 onError.accept("Aperçu indisponible. Réessayez d’activer la caméra.");
                 return;
             }
-            RectF guide = guide(view.getWidth(), view.getHeight());
-            guide.left /= view.getWidth();
-            guide.right /= view.getWidth();
-            guide.top /= view.getHeight();
-            guide.bottom /= view.getHeight();
-
             var providerFuture = ProcessCameraProvider.getInstance(activity);
             providerFuture.addListener(() -> {
                 if (session != startedSession) return;
@@ -87,14 +75,14 @@ final class CardCamera {
                     preview = new Preview.Builder().build();
                     preview.setSurfaceProvider(view.getSurfaceProvider());
                     ResolutionSelector resolution = new ResolutionSelector.Builder()
-                            .setResolutionStrategy(new ResolutionStrategy(new Size(1280, 720),
+                            .setResolutionStrategy(new ResolutionStrategy(new Size(1280, 960),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
                             .build();
                     analysis = new ImageAnalysis.Builder()
                             .setResolutionSelector(resolution)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build();
-                    analysis.setAnalyzer(worker, image -> analyze(image, startedSession, guide));
+                    analysis.setAnalyzer(worker, image -> analyze(image, startedSession));
                     UseCaseGroup group = new UseCaseGroup.Builder().setViewPort(viewport)
                             .addUseCase(preview).addUseCase(analysis).build();
                     provider.bindToLifecycle(activity, back, group);
@@ -124,34 +112,41 @@ final class CardCamera {
         worker.shutdown();
     }
 
-    private void analyze(ImageProxy image, int frameSession, RectF guide) {
+    record Frame(List<CardLocator.Corner> corners, float aspect) {}
+
+    private void analyze(ImageProxy image, int frameSession) {
         int epoch = readingEpoch;
-        int card;
+        Frame frame;
         try (image) {
             long now = System.nanoTime();
             if (now - lastFrame < FRAME_INTERVAL_NS) return;
             lastFrame = now;
-            sample(image, guide);
-            card = reader.read(pixels);
+            Rect crop = image.getCropRect();
+            int rotation = image.getImageInfo().getRotationDegrees();
+            boolean sideways = rotation == 90 || rotation == 270;
+            int width = sideways ? crop.height() : crop.width();
+            int height = sideways ? crop.width() : crop.height();
+            if (width <= 0 || height <= 0) return;
+            float scale = Math.min(1f, (float) MAX_SIDE / Math.max(width, height));
+            int columns = Math.max(1, Math.round(width * scale));
+            int rows = Math.max(1, Math.round(height * scale));
+            if (pixels.length < columns * rows) pixels = new int[columns * rows];
+            sample(image, crop, rotation, width, height, columns, rows);
+            frame = new Frame(locator.locate(pixels, columns, rows), (float) rows / columns);
         }
         activity.runOnUiThread(() -> {
-            if (session == frameSession && readingEpoch == epoch) onReading.accept(card);
+            if (session == frameSession && readingEpoch == epoch) onReading.accept(frame);
         });
     }
 
-    private void sample(ImageProxy image, RectF guide) {
-        Rect crop = image.getCropRect();
-        int rotation = image.getImageInfo().getRotationDegrees();
-        boolean sideways = rotation == 90 || rotation == 270;
-        int width = sideways ? crop.height() : crop.width();
-        int height = sideways ? crop.width() : crop.height();
+    private void sample(ImageProxy image, Rect crop, int rotation, int width, int height, int columns, int rows) {
         Plane yPlane = new Plane(image.getPlanes()[0]);
         Plane uPlane = new Plane(image.getPlanes()[1]);
         Plane vPlane = new Plane(image.getPlanes()[2]);
-        for (int row = 0; row < CardReader.HEIGHT; row++) {
-            int y = (int) ((guide.top + (row + .5f) * guide.height() / CardReader.HEIGHT) * height);
-            for (int column = 0; column < CardReader.WIDTH; column++) {
-                int x = (int) ((guide.left + (column + .5f) * guide.width() / CardReader.WIDTH) * width);
+        for (int row = 0; row < rows; row++) {
+            int y = (int) ((row + .5f) * height / rows);
+            for (int column = 0; column < columns; column++) {
+                int x = (int) ((column + .5f) * width / columns);
                 int sourceX = crop.left + switch (rotation) {
                     case 90 -> y;
                     case 180 -> crop.width() - 1 - x;
@@ -170,7 +165,7 @@ final class CardCamera {
                 int r = clamp((luma + 409 * v + 128) >> 8);
                 int g = clamp((luma - 100 * u - 208 * v + 128) >> 8);
                 int b = clamp((luma + 516 * u + 128) >> 8);
-                pixels[row * CardReader.WIDTH + column] = (r << 16) | (g << 8) | b;
+                pixels[row * columns + column] = (r << 16) | (g << 8) | b;
             }
         }
     }
