@@ -4,7 +4,7 @@ import math
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 OUTPUT = Path(sys.argv[1])
 WIDTH, HEIGHT = 760, 560
@@ -103,8 +103,11 @@ def place(scene, card, x, y, angle, scale, style, tilt):
     return card, corners
 
 
-def save(name, scene, expected):
-    scene.convert("RGB").filter(ImageFilter.GaussianBlur(.45)).save(OUTPUT / (name + ".jpg"), quality=89)
+def save(name, scene, expected, exposure=1):
+    image = scene.convert("RGB").filter(ImageFilter.GaussianBlur(.45))
+    if exposure != 1:
+        image = ImageEnhance.Brightness(image).enhance(exposure)
+    image.save(OUTPUT / (name + ".jpg"), quality=89)
     with (OUTPUT / (name + ".txt")).open("w", encoding="ascii") as truth:
         for card, corners in expected:
             truth.write(str(card) + " " + " ".join(f"{x:.1f} {y:.1f} {angle:.1f}" for x, y, angle in corners) + "\n")
@@ -125,6 +128,8 @@ for frame in range(3):
         place(scene, 14, 443 + frame * 7, 298, -59 + frame * 2, 1.17, 1, -.06),
     ]
     save(f"pile-{frame}", scene, expected)
+    if frame == 0:
+        save("pile-dim", scene, expected, exposure=.8)
 
 scene = background()
 expected = [
@@ -134,4 +139,5 @@ expected = [
     place(scene, 31, 495, 271, -27, 1.08, 0, -.06),
 ]
 save("fan", scene, expected)
+save("fan-dim", scene, expected, exposure=.8)
 save("empty", background(), [])

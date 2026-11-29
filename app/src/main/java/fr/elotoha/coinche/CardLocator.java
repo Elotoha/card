@@ -23,6 +23,8 @@ final class CardLocator {
     }
 
     private final CardReader reader;
+    private final int[] lightHistogram = new int[256];
+    private final int[] level = new int[256];
     private final int[] mask = new int[CardReader.MASK_HEIGHT];
     private byte[] ink = new byte[0];
     private byte[] light = new byte[0];
@@ -46,12 +48,26 @@ final class CardLocator {
             points = new int[size];
         }
         Arrays.fill(labels, 0, size, 0);
+        Arrays.fill(lightHistogram, 0);
         for (int i = 0; i < size; i++) {
             int pixel = pixels[i];
             int r = pixel >> 16 & 255;
             int g = pixel >> 8 & 255;
             int b = pixel & 255;
-            int value = (54 * r + 183 * g + 19 * b) >> 8;
+            lightHistogram[luma(r, g, b)]++;
+        }
+        int white = 255;
+        int brightest = 0;
+        while (white > 0 && (brightest += lightHistogram[white]) < size / 30) white--;
+        // Lift underexposed paper while keeping the normal thresholds for printed ink.
+        float gain = white >= 110 && white < 192 ? Math.min(1.5f, 237f / white) : 1;
+        for (int i = 0; i < level.length; i++) level[i] = Math.min(255, Math.round(i * gain));
+        for (int i = 0; i < size; i++) {
+            int pixel = pixels[i];
+            int r = level[pixel >> 16 & 255];
+            int g = level[pixel >> 8 & 255];
+            int b = level[pixel & 255];
+            int value = luma(r, g, b);
             light[i] = (byte) value;
             boolean red = r - g >= 25 && r - b >= 20 && Math.min(g, b) < 165;
             ink[i] = red ? (byte) 2 : value < 132 ? (byte) 1 : 0;
@@ -336,6 +352,10 @@ final class CardLocator {
 
     private int brightness(int x, int y) {
         return x < 0 || x >= width || y < 0 || y >= height ? -1 : light[y * width + x] & 255;
+    }
+
+    private static int luma(int red, int green, int blue) {
+        return (54 * red + 183 * green + 19 * blue) >> 8;
     }
 
     private static float distanceSquared(Component a, Component b) {

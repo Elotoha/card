@@ -71,7 +71,7 @@ public final class Smoke {
                 checked++;
             }
         }
-        expect(checked == 37, "all vision fixtures ran");
+        expect(checked == 39, "all vision fixtures ran");
         System.out.printf("%d scenes verified for identity, location and orientation (%.1f ms/frame on this JVM).%n",
                 checked, elapsed / 1_000_000.0 / checked);
     }
