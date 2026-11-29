@@ -30,8 +30,8 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Collections;
+import java.util.List;
 
 public final class MainActivity extends ComponentActivity {
     private static final int PAPER = 0xfff4f2ea;
@@ -41,7 +41,11 @@ public final class MainActivity extends ComponentActivity {
     private static final int GREEN = 0xff246548;
     private static final int PALE = 0xffe1e9de;
     private static final int RED = 0xff9d3140;
-    private static final String[] TABS = {"Table", "Cartes", "Donne"};
+    private static final int HAND_TAB = 0;
+    private static final int BIDS_TAB = 1;
+    private static final int CAMERA_TAB = 2;
+    private static final String[] TABS = {"Ma main", "Annonces", "Caméra"};
+    private static final String[] TURN_ARROWS = {"↓", "←", "↑", "→"};
 
     private final Game game = new Game();
     private final CardTracker tracker = new CardTracker();
@@ -51,6 +55,7 @@ public final class MainActivity extends ComponentActivity {
     private LinearLayout body;
     private LinearLayout tableCards;
     private TextView status;
+    private TextView turnArrow;
     private TextView latest;
     private TextView cameraMessage;
     private Button cameraButton;
@@ -94,12 +99,19 @@ public final class MainActivity extends ComponentActivity {
         scroll.setClipToPadding(false);
         scroll.setFillViewport(true);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        show(0);
+        int initialTab = game.plays.isEmpty() ? HAND_TAB : CAMERA_TAB;
+        show(savedInstanceState == null ? initialTab : savedInstanceState.getInt("tab", initialTab));
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        outState.putInt("tab", selectedTab);
+        super.onSaveInstanceState(outState);
     }
 
     private final androidx.activity.result.ActivityResultLauncher<String> permission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                if (selectedTab == 0) {
+                if (selectedTab == CAMERA_TAB) {
                     if (granted) startCamera();
                     else cameraMessage.setText("Autorisez la caméra dans les paramètres Android pour activer la lecture.");
                 }
@@ -116,7 +128,9 @@ public final class MainActivity extends ComponentActivity {
         navigation.removeAllViews();
         for (int i = 0; i < TABS.length; i++) {
             int index = i;
-            Button button = button(TABS[i], i == tab, () -> show(index));
+            Button button = button(TABS[i], i == tab, () -> {
+                if (selectedTab != index) show(index);
+            });
             button.setSelected(i == tab);
             var params = new LinearLayout.LayoutParams(0, dp(46), 1);
             params.setMargins(dp(4), 0, dp(4), 0);
@@ -128,16 +142,26 @@ public final class MainActivity extends ComponentActivity {
         scroll.addView(body);
         scroll.scrollTo(0, 0);
         switch (selectedTab) {
-            case 0 -> buildTable();
-            case 1 -> buildCards();
-            case 2 -> buildSettings();
+            case HAND_TAB -> buildHand();
+            case BIDS_TAB -> buildSettings();
+            case CAMERA_TAB -> buildTable();
             default -> throw new IllegalArgumentException();
         }
     }
 
     private void buildTable() {
+        LinearLayout turn = row();
+        turn.setGravity(Gravity.CENTER_VERTICAL);
+        turnArrow = label("", 28, Color.WHITE, true);
+        turnArrow.setGravity(Gravity.CENTER);
+        turnArrow.setBackground(background(GREEN, 12));
+        turnArrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        var arrowSize = new LinearLayout.LayoutParams(dp(46), dp(46));
+        arrowSize.setMarginEnd(dp(10));
+        turn.addView(turnArrow, arrowSize);
         status = label("", 17, DARK, true);
-        add(body, status, 0);
+        turn.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        add(body, turn, 0);
         add(body, label("Cadrez les cartes sur la table. Laissez au moins un coin visible par carte.", 14, MUTED, false), 6);
 
         FrameLayout frame = new FrameLayout(this);
@@ -230,9 +254,8 @@ public final class MainActivity extends ComponentActivity {
 
     private void readFrame(CardCamera.Frame frame) {
         if (!cameraOn) return;
-        int played = 0;
-        for (int card : game.plays) played |= 1 << card;
-        CardTracker.Update update = tracker.update(frame.corners(), frame.aspect(), played);
+        int played = game.playedCards();
+        CardTracker.Update update = tracker.update(frame.corners(), frame.aspect(), played, game.cardsInCurrentTrick());
         if (update.automatic() >= 0) {
             recordCard(update.automatic());
             played |= 1 << update.automatic();
@@ -249,10 +272,9 @@ public final class MainActivity extends ComponentActivity {
         if (cards == 0) return;
         LinearLayout panel = panel(detectedCards, PALE);
         add(panel, label("Choisissez la prochaine carte jouée", 16, DARK, true), 0);
-        add(panel, label("Plusieurs cartes ont été vues ensemble. Touchez-les dans l’ordre de pose.",
+        add(panel, label("Ces cartes sont apparues ensemble. Touchez-les dans l’ordre de pose.",
                 14, MUTED, false), 5);
         LinearLayout choices = row();
-        int count = 0;
         for (int remaining = cards; remaining != 0; remaining &= remaining - 1) {
             int card = Integer.numberOfTrailingZeros(remaining);
             Button choice = button(Game.cardName(card), false, () -> recordCard(card));
@@ -260,11 +282,8 @@ public final class MainActivity extends ComponentActivity {
             choice.setContentDescription(Game.cardDescription(card));
             choice.setTextColor(ink(card));
             choices.addView(choice, equalWidth(3));
-            if (++count % 4 == 0 || (remaining & (remaining - 1)) == 0) {
-                add(panel, choices, 5);
-                choices = row();
-            }
         }
+        add(panel, choices, 5);
         add(panel, button("Ignorer la sélection", false, () -> {
             tracker.dismissPending();
             renderPending(tracker.pending());
@@ -281,7 +300,6 @@ public final class MainActivity extends ComponentActivity {
         gameWarning = game.initialHand != 0 && player >= 0
                 && ((game.initialHand & (1 << card)) != 0) != (player == 0);
         tracker.recorded(card);
-        if (camera != null) camera.invalidateReadings();
         save();
         refreshTable();
         renderPending(tracker.pending());
@@ -301,13 +319,16 @@ public final class MainActivity extends ComponentActivity {
         tracker.suppress(undone);
         save();
         refreshTable();
+        renderPending(tracker.pending());
     }
 
     private void refreshTable() {
         int count = game.plays.size();
         int next = game.nextPlayer();
+        turnArrow.setVisibility(next < 0 ? View.GONE : View.VISIBLE);
+        if (next >= 0) turnArrow.setText(TURN_ARROWS[next]);
         status.setText(count == 32 ? "Donne terminée · 32 / 32"
-                : next < 0 ? count + " / 32 cartes · Contrat à préciser"
+                : next < 0 ? "Précisez le contrat dans Annonces · " + count + " / 32"
                 : (next == 0 ? "À vous de jouer" : "Joueur suivant · " + Game.SEATS[next])
                         + "   ·   " + count + " / 32");
         latest.setText(count == 0 ? "Les repères apparaissent sur les coins détectés."
@@ -334,11 +355,12 @@ public final class MainActivity extends ComponentActivity {
 
     private void addTricks(LinearLayout target) {
         int count = game.plays.size();
-        for (int start = (count - 1) / 4 * 4; start >= 0 && count > 0; start -= 4) {
+        for (int start = (count - 1) / Game.TRICK_SIZE * Game.TRICK_SIZE;
+             start >= 0 && count > 0; start -= Game.TRICK_SIZE) {
             LinearLayout panel = panel(target, WHITE);
-            add(panel, label("Pli " + (start / 4 + 1), 14, MUTED, true), 0);
+            add(panel, label("Pli " + (start / Game.TRICK_SIZE + 1), 14, MUTED, true), 0);
             LinearLayout cards = row();
-            for (int i = start; i < start + 4 && i < count; i++) {
+            for (int i = start; i < start + Game.TRICK_SIZE && i < count; i++) {
                 int player = game.seatAt(i);
                 int card = game.plays.get(i);
                 var cell = column();
@@ -352,33 +374,39 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
-    private void buildCards() {
-        add(body, label("Cartes encore en jeu", 23, DARK, true), 0);
-        add(body, label("Toutes couleurs · " + (32 - game.plays.size()) + " sur 32", 15, MUTED, false), 6);
+    private void buildHand() {
+        add(body, label("Ma main", 23, DARK, true), 0);
+        LinearLayout hand = panel(body, PALE);
+        List<Integer> cards = new ArrayList<>();
+        int remainingHand = game.remainingHand();
+        for (int remaining = remainingHand; remaining != 0; remaining &= remaining - 1) {
+            cards.add(Integer.numberOfTrailingZeros(remaining));
+        }
+        add(hand, label(game.initialHand == 0 ? "Saisissez vos huit cartes pour recevoir des conseils à votre tour."
+                : cards.isEmpty() ? "Main terminée" : cardList(cards), 16, DARK, false), 0);
+        if (game.plays.isEmpty()) {
+            add(hand, button(game.initialHand == 0 ? "Choisir mes 8 cartes" : "Modifier ma main",
+                    game.initialHand == 0, () -> chooseCards(true)), 8);
+            add(hand, button("Continuer vers les annonces", game.initialHand != 0, () -> show(BIDS_TAB)), 6);
+        }
+
+        add(body, label("Cartes encore en jeu", 19, DARK, true), 18);
+        add(body, label("Toutes couleurs · " + (32 - game.plays.size()) + " sur 32", 15, MUTED, false), 5);
+        int played = game.playedCards();
         for (int suit = 0; suit < 4; suit++) {
             LinearLayout group = panel(body, WHITE);
             List<Integer> remaining = new ArrayList<>();
             for (int card = suit * 8; card < (suit + 1) * 8; card++) {
-                if (!game.plays.contains(card)) remaining.add(card);
+                if ((played & (1 << card)) == 0) remaining.add(card);
             }
             add(group, label(Game.SUITS[suit] + "  " + Game.SUIT_NAMES[suit] + "  ·  " + remaining.size(),
                     16, Game.red(suit) ? RED : DARK, true), 0);
             add(group, label(remaining.isEmpty() ? "Toutes jouées" : cardList(remaining), 16, DARK, false), 6);
         }
-        LinearLayout hand = panel(body, PALE);
-        add(hand, label("Ma main", 18, DARK, true), 0);
-        List<Integer> cards = new ArrayList<>();
-        for (int card = 0; card < 32; card++) if ((game.remainingHand() & (1 << card)) != 0) cards.add(card);
-        add(hand, label(game.initialHand == 0 ? "Renseignez votre main avant le premier pli pour recevoir des conseils."
-                : cards.isEmpty() ? "Main terminée" : cardList(cards), 15, MUTED, false), 6);
-        if (game.plays.isEmpty()) {
-            add(hand, button(game.initialHand == 0 ? "Choisir mes 8 cartes" : "Modifier ma main", true,
-                    () -> chooseCards(true)), 8);
-        }
     }
 
     private void buildSettings() {
-        add(body, label("Réglages de la donne", 23, DARK, true), 0);
+        add(body, label("Annonces", 23, DARK, true), 0);
         LinearLayout panel = panel(body, WHITE);
         field(panel, "Premier joueur", Game.SEATS, game.starter, value -> game.starter = value);
         field(panel, "Sens de jeu", new String[]{"Vers ma gauche", "Vers ma droite"}, game.direction == 1 ? 0 : 1,
@@ -389,7 +417,8 @@ public final class MainActivity extends ComponentActivity {
         field(panel, "Hauteur", bids, game.bid == 250 ? 9 : (game.bid - 80) / 10,
                 value -> game.bid = value == 9 ? 250 : 80 + 10 * value);
         add(body, label("Le gagnant d’un pli ouvre le suivant. Choisissez le contrat pour que l’application calcule l’ordre au-delà du premier pli.", 14, MUTED, false), 10);
-        add(body, button("Nouvelle donne", false, this::confirmReset), 14);
+        add(body, button("Aller à la caméra", true, () -> show(CAMERA_TAB)), 14);
+        add(body, button("Nouvelle donne", false, this::confirmReset), 8);
     }
 
     private void field(LinearLayout panel, String title, String[] choices, int selected,
@@ -422,7 +451,7 @@ public final class MainActivity extends ComponentActivity {
                     gameWarning = false;
                     game.recalculateLeaders();
                     save();
-                    show(2);
+                    show(HAND_TAB);
                 }).show();
     }
 
@@ -487,7 +516,7 @@ public final class MainActivity extends ComponentActivity {
                 game.initialHand = selection[0];
                 save();
                 dialog.dismiss();
-                show(1);
+                show(BIDS_TAB);
             });
         }
     }

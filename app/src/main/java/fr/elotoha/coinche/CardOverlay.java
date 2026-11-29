@@ -33,7 +33,6 @@ final class CardOverlay extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        int labelled = 0;
         for (CardLocator.Corner corner : corners) {
             int card = corner.card();
             int bit = card < 0 ? 0 : 1 << card;
@@ -54,10 +53,7 @@ final class CardOverlay extends View {
                 canvas.drawRoundRect(box, 4 * density, 4 * density, paint);
                 canvas.restore();
             }
-            if (card >= 0 && (labelled & bit) == 0) {
-                drawLabel(canvas, Game.cardName(card), x, y + span * .60f, color);
-                labelled |= bit;
-            }
+            if (card >= 0) drawLabel(canvas, Game.cardName(card), x, y + span * .60f, color);
         }
     }
 

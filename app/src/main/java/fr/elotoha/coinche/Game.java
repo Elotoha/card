@@ -11,6 +11,7 @@ final class Game {
     static final String[] SEATS = {"Moi", "À gauche", "Face à moi", "À droite"};
     static final String[] CONTRACTS = {"À définir", "Trèfle", "Carreau", "Cœur", "Pique",
             "Tout atout", "Sans atout"};
+    static final int TRICK_SIZE = SEATS.length;
     static final int UNSET = 0;
     static final int ALL_TRUMPS = 5;
     static final int NO_TRUMPS = 6;
@@ -50,8 +51,8 @@ final class Game {
     }
 
     int seatAt(int index) {
-        if (leaders[index / 4] < 0) return -1;
-        return (leaders[index / 4] + direction * (index % 4) + 4) % 4;
+        if (leaders[index / TRICK_SIZE] < 0) return -1;
+        return (leaders[index / TRICK_SIZE] + direction * (index % TRICK_SIZE) + TRICK_SIZE) % TRICK_SIZE;
     }
 
     boolean add(int card) {
@@ -71,20 +72,33 @@ final class Game {
         Arrays.fill(leaders, -1);
         leaders[0] = starter;
         if (contract == UNSET) return;
-        for (int start = 0; start + 4 <= plays.size(); start += 4) {
-            leaders[start / 4 + 1] = seatAt(winner(start, start + 4));
+        for (int start = 0; start + TRICK_SIZE <= plays.size(); start += TRICK_SIZE) {
+            leaders[start / TRICK_SIZE + 1] = seatAt(winner(start, start + TRICK_SIZE));
         }
     }
 
     int nextPlayer() {
-        if (plays.size() == 32 || leaders[plays.size() / 4] == -1) return -1;
+        if (plays.size() == 32 || leaders[plays.size() / TRICK_SIZE] == -1) return -1;
         return seatAt(plays.size());
     }
 
-    int remainingHand() {
-        int mask = initialHand;
-        for (int card : plays) mask &= ~(1 << card);
+    int playedCards() {
+        return cardMaskFrom(0);
+    }
+
+    int cardsInCurrentTrick() {
+        int count = plays.size();
+        return cardMaskFrom(count - count % TRICK_SIZE);
+    }
+
+    private int cardMaskFrom(int start) {
+        int mask = 0;
+        for (int i = start; i < plays.size(); i++) mask |= 1 << plays.get(i);
         return mask;
+    }
+
+    int remainingHand() {
+        return initialHand & ~playedCards();
     }
 
     private int trumpSuit() {
@@ -132,7 +146,7 @@ final class Game {
             if ((handMask & (1 << card)) != 0) hand.add(card);
         }
         if (hand.isEmpty()) return null;
-        int start = plays.size() / 4 * 4;
+        int start = plays.size() / TRICK_SIZE * TRICK_SIZE;
         Advice result;
         int best = -1;
         if (start == plays.size()) {
