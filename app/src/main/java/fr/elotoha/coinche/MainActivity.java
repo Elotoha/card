@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -17,6 +18,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -53,6 +55,7 @@ public final class MainActivity extends ComponentActivity {
     private final Game game = new Game();
     private final CardTracker tracker = new CardTracker();
     private final ExecutorService photoWorker = Executors.newSingleThreadExecutor();
+    private PhotoInspection photoInspection;
     private SharedPreferences preferences;
     private LinearLayout navigation;
     private ScrollView scroll;
@@ -63,6 +66,7 @@ public final class MainActivity extends ComponentActivity {
     private TextView latest;
     private TextView cameraMessage;
     private Button cameraButton;
+    private Button inspectTableButton;
     private CardCamera camera;
     private CardOverlay overlay;
     private LinearLayout detectedCards;
@@ -200,6 +204,9 @@ public final class MainActivity extends ComponentActivity {
         actions.addView(button("Saisir une carte", false, () -> chooseCards(false)), equalWidth(4));
         actions.addView(button("Annuler la dernière", false, this::undoCard), equalWidth(4));
         add(body, actions, 4);
+        inspectTableButton = button("Vérifier la table", false, this::inspectTable);
+        inspectTableButton.setVisibility(View.GONE);
+        add(body, inspectTableButton, 6);
         add(body, button("Tester une photo", false, () -> photoPicker.launch(new String[]{"image/*"})), 6);
 
         tableCards = column();
@@ -243,6 +250,7 @@ public final class MainActivity extends ComponentActivity {
         overlay.setVisibility(active ? View.VISIBLE : View.GONE);
         if (!active) overlay.show(Collections.emptyList(), 0);
         cameraButton.setText(active ? "Mettre en pause" : "Activer la caméra");
+        inspectTableButton.setVisibility(active ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -256,52 +264,110 @@ public final class MainActivity extends ComponentActivity {
 
     @Override
     protected void onDestroy() {
-        photoWorker.shutdownNow();
+        photoWorker.execute(() -> {
+            if (photoInspection != null) photoInspection.close();
+        });
+        photoWorker.shutdown();
         if (camera != null) camera.close();
         super.onDestroy();
     }
 
+    private void inspectTable() {
+        Bitmap snapshot = preview.getBitmap();
+        if (snapshot == null) {
+            Toast.makeText(this, "Attends que l’aperçu s’affiche.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        camera.stop();
+        setCameraUi(false, "Caméra en pause");
+        showInspection("Vérifier la table", scanner -> scanner.inspect(snapshot), true);
+    }
+
     private void inspectPhoto(Uri uri) {
         if (uri == null) return;
-        if (cameraOn) {
-            camera.stop();
-            setCameraUi(false, "Caméra en pause");
-        }
+        showInspection("Tester une photo", scanner -> scanner.inspect(getContentResolver(), uri), false);
+    }
 
+    private void showInspection(String title, InspectionTask task, boolean resumeCamera) {
         ScrollView content = new ScrollView(this);
         LinearLayout details = column();
         details.setPadding(dp(16), dp(8), dp(16), dp(12));
         content.addView(details);
-        TextView result = label("Analyse de la photo…", 15, DARK, true);
-        add(details, result, 0);
+        LinearLayout engines = row();
+        engines.setVisibility(View.GONE);
+        add(details, engines, 0);
+        TextView result = label("Analyse de l’image…", 15, DARK, true);
+        add(details, result, 8);
         CardOverlay photo = new CardOverlay(this);
         photo.setVisibility(View.GONE);
         details.addView(photo, new LinearLayout.LayoutParams(-1, dp(360)));
         var dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle("Tester une photo")
+                .setTitle(title)
                 .setView(content)
                 .setPositiveButton("Fermer", null)
                 .show();
+        if (resumeCamera) dialog.setOnDismissListener(ignored -> {
+            if (selectedTab == CAMERA_TAB && !isFinishing() && !isDestroyed()) startCamera();
+        });
         photoWorker.execute(() -> {
             try {
-                var vision = new CardVision(new CardReader(getAssets().open("glyphs.bin")));
-                var inspection = PhotoInspection.inspect(getContentResolver(), uri, vision);
+                if (photoInspection == null) photoInspection = new PhotoInspection(getAssets());
+                var inspection = task.run(photoInspection);
                 runOnUiThread(() -> {
                     if (!dialog.isShowing() || isDestroyed()) return;
-                    List<Integer> cards = new ArrayList<>();
-                    for (int remaining = inspection.cards(); remaining != 0; remaining &= remaining - 1) {
-                        cards.add(Integer.numberOfTrailingZeros(remaining));
+                    if (inspection.boxes() != null) {
+                        Button yolo = button("YOLO", true, null);
+                        Button contours = button("Contours", false, null);
+                        engines.addView(yolo, equalWidth(3));
+                        engines.addView(contours, equalWidth(3));
+                        yolo.setOnClickListener(v -> {
+                            styleEngine(yolo, true);
+                            styleEngine(contours, false);
+                            showReadings(inspection, result, photo, true);
+                        });
+                        contours.setOnClickListener(v -> {
+                            styleEngine(yolo, false);
+                            styleEngine(contours, true);
+                            showReadings(inspection, result, photo, false);
+                        });
+                        engines.setVisibility(View.VISIBLE);
                     }
-                    result.setText(cards.isEmpty() ? "Aucune carte identifiée" : cardList(cards));
-                    photo.showPhoto(inspection);
-                    photo.setVisibility(View.VISIBLE);
+                    showReadings(inspection, result, photo, inspection.boxes() != null);
                 });
             } catch (IOException | RuntimeException error) {
                 runOnUiThread(() -> {
-                    if (dialog.isShowing() && !isDestroyed()) result.setText("Impossible de lire cette photo.");
+                    if (dialog.isShowing() && !isDestroyed()) result.setText("Impossible de lire cette image.");
                 });
             }
         });
+    }
+
+    private void styleEngine(Button view, boolean selected) {
+        view.setSelected(selected);
+        view.setBackground(ripple(selected ? GREEN : PALE));
+        view.setTextColor(selected ? Color.WHITE : DARK);
+    }
+
+    private void showReadings(PhotoInspection.Result inspection, TextView result, CardOverlay photo, boolean neural) {
+        int cards = inspection.cards();
+        if (neural) {
+            cards = 0;
+            for (YoloCards.Box detection : inspection.boxes()) cards |= 1 << detection.card();
+        }
+        List<Integer> found = new ArrayList<>();
+        for (int remaining = cards; remaining != 0; remaining &= remaining - 1) {
+            found.add(Integer.numberOfTrailingZeros(remaining));
+        }
+        String summary = found.isEmpty() ? "Aucune carte identifiée" : cardList(found);
+        if (inspection.modelUnavailable()) summary = "YOLO indisponible · " + summary;
+        result.setText(summary);
+        photo.showPhoto(inspection, neural);
+        photo.setVisibility(View.VISIBLE);
+    }
+
+    @FunctionalInterface
+    private interface InspectionTask {
+        PhotoInspection.Result run(PhotoInspection scanner) throws IOException;
     }
 
     private void readFrame(CardCamera.Frame frame) {

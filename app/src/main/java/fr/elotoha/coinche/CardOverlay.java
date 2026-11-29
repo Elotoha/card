@@ -19,6 +19,7 @@ final class CardOverlay extends View {
     private Bitmap photo;
     private final float density;
     private List<CardLocator.Corner> corners = Collections.emptyList();
+    private List<YoloCards.Box> boxes = Collections.emptyList();
     private int played;
 
     CardOverlay(Context context) {
@@ -34,9 +35,10 @@ final class CardOverlay extends View {
         invalidate();
     }
 
-    void showPhoto(PhotoInspection.Result result) {
+    void showPhoto(PhotoInspection.Result result, boolean neural) {
         photo = result.photo();
-        show(result.corners(), 0);
+        boxes = neural ? result.boxes() : Collections.emptyList();
+        show(neural ? Collections.emptyList() : result.corners(), 0);
     }
 
     @Override
@@ -57,7 +59,24 @@ final class CardOverlay extends View {
             canvas.clipRect(0, 0, width, height);
         }
         drawCorners(canvas, width, height);
+        drawBoxes(canvas, width, height);
         if (photo != null) canvas.restore();
+    }
+
+    private void drawBoxes(Canvas canvas, float width, float height) {
+        int color = 0xff97dbfa;
+        for (YoloCards.Box detection : boxes) {
+            float left = detection.left() * width;
+            float top = detection.top() * height;
+            float right = detection.right() * width;
+            float bottom = detection.bottom() * height;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2 * density);
+            paint.setColor(color);
+            box.set(left, top, right, bottom);
+            canvas.drawRoundRect(box, 3 * density, 3 * density, paint);
+            drawLabel(canvas, Game.cardName(detection.card()), (left + right) / 2, bottom, color, width, height);
+        }
     }
 
     private void drawCorners(Canvas canvas, float width, float height) {

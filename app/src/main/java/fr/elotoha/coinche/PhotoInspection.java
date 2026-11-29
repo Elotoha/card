@@ -1,6 +1,9 @@
 package fr.elotoha.coinche;
 
+import ai.onnxruntime.OrtException;
+
 import android.content.ContentResolver;
+import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
@@ -8,24 +11,62 @@ import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Log;
 
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.List;
 
-final class PhotoInspection {
+final class PhotoInspection implements AutoCloseable {
     private static final int MAX_SIDE = 1440;
+    private static final String MODEL_NAME = "card-reader.onnx";
+    private static final String LOG_TAG = "CardInspection";
 
-    static Result inspect(ContentResolver resolver, Uri uri, CardVision vision) throws IOException {
-        Bitmap photo = decode(resolver, uri);
+    private final CardVision contours;
+    private final YoloCards yolo;
+    private final boolean modelUnavailable;
+
+    PhotoInspection(AssetManager assets) throws IOException {
+        contours = new CardVision(new CardReader(assets.open("glyphs.bin")));
+        YoloCards loaded = null;
+        boolean failed = false;
+        try {
+            var asset = assets.openFd(MODEL_NAME);
+            try (FileInputStream input = asset.createInputStream()) {
+                loaded = new YoloCards(input.getChannel().map(
+                        FileChannel.MapMode.READ_ONLY, asset.getStartOffset(), asset.getLength()));
+            }
+        } catch (FileNotFoundException ignored) {
+            // The standard build supports contour inspection without the optional asset.
+        } catch (IOException | OrtException | RuntimeException | LinkageError error) {
+            failed = true;
+            Log.w(LOG_TAG, "Could not load the personal model", error);
+        }
+        yolo = loaded;
+        modelUnavailable = failed;
+    }
+
+    Result inspect(ContentResolver resolver, Uri uri) throws IOException {
+        return inspect(decode(resolver, uri));
+    }
+
+    Result inspect(Bitmap photo) {
+        float scale = Math.min(1f, (float) MAX_SIDE / Math.max(photo.getWidth(), photo.getHeight()));
+        if (scale < 1f) {
+            photo = Bitmap.createScaledBitmap(photo, Math.max(1, Math.round(photo.getWidth() * scale)),
+                    Math.max(1, Math.round(photo.getHeight() * scale)), true);
+        }
         int width = photo.getWidth();
         int height = photo.getHeight();
         int[] pixels = new int[width * height];
         photo.getPixels(pixels, 0, width, 0, 0, width, height);
         List<CardLocator.Corner> corners = new ArrayList<>();
         int cards = 0;
-        for (CardLocator.Corner corner : vision.locate(pixels, width, height)) {
+        for (CardLocator.Corner corner : contours.locate(pixels, width, height)) {
             if (corner.card() >= 0) {
                 int bit = 1 << corner.card();
                 if ((cards & bit) != 0) continue;
@@ -33,7 +74,27 @@ final class PhotoInspection {
             }
             corners.add(corner);
         }
-        return new Result(photo, corners, cards);
+        List<YoloCards.Box> boxes = null;
+        boolean failed = modelUnavailable;
+        if (yolo != null) {
+            try {
+                boxes = yolo.locate(pixels, width, height);
+            } catch (OrtException | RuntimeException error) {
+                failed = true;
+                Log.w(LOG_TAG, "Could not read this image with the personal model", error);
+            }
+        }
+        return new Result(photo, corners, cards, boxes, failed);
+    }
+
+    @Override
+    public void close() {
+        if (yolo == null) return;
+        try {
+            yolo.close();
+        } catch (OrtException error) {
+            Log.w(LOG_TAG, "Could not close the personal model", error);
+        }
     }
 
     private static Bitmap decode(ContentResolver resolver, Uri uri) throws IOException {
@@ -96,5 +157,6 @@ final class PhotoInspection {
         return rotated;
     }
 
-    record Result(Bitmap photo, List<CardLocator.Corner> corners, int cards) {}
+    record Result(Bitmap photo, List<CardLocator.Corner> corners, int cards,
+                  List<YoloCards.Box> boxes, boolean modelUnavailable) {}
 }
